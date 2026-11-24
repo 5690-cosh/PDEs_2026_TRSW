@@ -7,7 +7,10 @@ authors = [
     { name = "5690-cosh", email = "G.M.Low-Chew-Tung@soton.ac.uk" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+]
 
 [project.scripts]
 pdes-2026-trsw = "pdes_2026_trsw:main"
