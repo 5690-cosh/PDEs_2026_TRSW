@@ -8,8 +8,13 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "cython>=3.3.2",
+    "h5py>=3.16.0",
     "matplotlib>=3.11.2",
+    "mpi4py>=4.1.2",
     "numpy>=2.5.5",
+    "setuptools>=84.2.1",
+    "wheel>=0.48.0",
 ]
 
 [project.scripts]
