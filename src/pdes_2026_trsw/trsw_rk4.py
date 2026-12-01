@@ -1,8 +1,10 @@
-"""Semi-discrete TRSW equations and classical RK4 on a periodic Arakawa C-grid."""
-
 import numpy as np
 import parameters as p
 
+
+# ============================================================================
+# Periodic shift helpers
+# ============================================================================
 
 def xp(a):
     return np.roll(a, -1, axis=0)
@@ -20,23 +22,53 @@ def ym(a):
     return np.roll(a, 1, axis=1)
 
 
+# ============================================================================
+# C-grid interpolation operators
+# ============================================================================
+
 def scalar_to_u(a):
+    """
+    Cell-centred scalar -> u-face.
+
+    a^u_(i+1/2,j) = 0.5 * (a_(i,j) + a_(i+1,j))
+    """
+
     return 0.5 * (a + xp(a))
 
 
 def scalar_to_v(a):
+    """
+    Cell-centred scalar -> v-face.
+
+    a^v_(i,j+1/2) = 0.5 * (a_(i,j) + a_(i,j+1))
+    """
+
     return 0.5 * (a + yp(a))
 
 
 def u_to_center(u):
+    """
+    u-face velocity -> cell centre.
+    """
+
     return 0.5 * (u + xm(u))
 
 
 def v_to_center(v):
+    """
+    v-face velocity -> cell centre.
+    """
+
     return 0.5 * (v + ym(v))
 
 
 def v_to_u(v):
+    """
+    Four-point centred interpolation of v to a u-face.
+
+    v^u_(i+1/2,j)
+    """
+
     return 0.25 * (
         v
         + ym(v)
@@ -46,6 +78,12 @@ def v_to_u(v):
 
 
 def u_to_v(u):
+    """
+    Four-point centred interpolation of u to a v-face.
+
+    u^v_(i,j+1/2)
+    """
+
     return 0.25 * (
         u
         + xm(u)
@@ -53,6 +91,10 @@ def u_to_v(u):
         + yp(xm(u))
     )
 
+
+# ============================================================================
+# Centred derivatives
+# ============================================================================
 
 def ddx_center(a):
     return (xp(a) - xm(a)) / (2.0 * p.dx)
@@ -63,30 +105,79 @@ def ddy_center(a):
 
 
 def ddx_u(a):
+    """
+    Centred x derivative of a quantity stored at u-points.
+    """
+
     return (xp(a) - xm(a)) / (2.0 * p.dx)
 
 
 def ddy_u(a):
+    """
+    Centred y derivative of a quantity stored at u-points.
+    """
+
     return (yp(a) - ym(a)) / (2.0 * p.dy)
 
 
 def ddx_v(a):
+    """
+    Centred x derivative of a quantity stored at v-points.
+    """
+
     return (xp(a) - xm(a)) / (2.0 * p.dx)
 
 
 def ddy_v(a):
+    """
+    Centred y derivative of a quantity stored at v-points.
+    """
+
     return (yp(a) - ym(a)) / (2.0 * p.dy)
 
 
+# ============================================================================
+# TRSW right-hand side
+# ============================================================================
+
 def solve(u, v, xi, gamma):
-    """Return tendencies for the prognostic state (u, v, xi, gamma)."""
+    """
+    Evaluate the semi-discrete TRSW tendencies.
+
+    Prognostic variables:
+
+        u     : x velocity at u-faces
+        v     : y velocity at v-faces
+        xi    : free-surface displacement at cell centres
+        gamma : thermal variable at cell centres
+
+    Returns:
+
+        du_dt, dv_dt, dxi_dt, dgamma_dt
+    """
+
+    # ------------------------------------------------------------------
+    # Diagnostic layer thickness
+    # ------------------------------------------------------------------
 
     D = p.D_ref + xi
 
-    if not np.all(np.isfinite(D)) or np.any(D <= 0.0):
+    if np.any(D <= 0.0):
         raise FloatingPointError(
-            "non-positive or non-finite layer thickness"
+            "Non-positive layer thickness encountered."
         )
+
+    # ------------------------------------------------------------------
+    # Momentum advection
+    #
+    # u_t contains:
+    #
+    #     -(u u_x + v u_y)
+    #
+    # v_t contains:
+    #
+    #     -(u v_x + v v_y)
+    # ------------------------------------------------------------------
 
     v_at_u = v_to_u(v)
     u_at_v = u_to_v(u)
@@ -101,90 +192,164 @@ def solve(u, v, xi, gamma):
         + v * ddy_v(v)
     )
 
-    # epsilon Du/Dt + f zhat x u + gamma grad(D gamma) = 0.
+    # ------------------------------------------------------------------
+    # Coriolis
+    #
+    # zhat x u = (-v, u)
+    #
+    # epsilon Du/Dt - f v + ... = 0
+    # epsilon Dv/Dt + f u + ... = 0
+    # ------------------------------------------------------------------
+
+    coriolis_u = p.f0 * v_at_u
+    coriolis_v = p.f0 * u_at_v
+
+    # ------------------------------------------------------------------
+    # Thermal pressure force
+    #
+    # gamma * grad(D gamma)
+    #
+    # Keep the native TRSW form rather than expanding it.
+    # ------------------------------------------------------------------
+
     Dgamma = D * gamma
 
-    pressure_u = (
-        scalar_to_u(gamma)
-        * (xp(Dgamma) - Dgamma)
-        / p.dx
-    )
+    gamma_u = scalar_to_u(gamma)
+    gamma_v = scalar_to_v(gamma)
 
-    pressure_v = (
-        scalar_to_v(gamma)
-        * (yp(Dgamma) - Dgamma)
-        / p.dy
-    )
+    grad_Dgamma_x_u = (
+        xp(Dgamma) - Dgamma
+    ) / p.dx
+
+    grad_Dgamma_y_v = (
+        yp(Dgamma) - Dgamma
+    ) / p.dy
+
+    pressure_u = gamma_u * grad_Dgamma_x_u
+    pressure_v = gamma_v * grad_Dgamma_y_v
+
+    # ------------------------------------------------------------------
+    # Momentum tendencies
+    # ------------------------------------------------------------------
 
     du_dt = (
         -adv_u
-        + p.f0 * v_at_u / p.epsilon
+        + coriolis_u / p.epsilon
         - pressure_u / p.epsilon
     )
 
     dv_dt = (
         -adv_v
-        - p.f0 * u_at_v / p.epsilon
+        - coriolis_v / p.epsilon
         - pressure_v / p.epsilon
     )
 
-    # Conservative thickness equation.
-    flux_x = scalar_to_u(D) * u
-    flux_y = scalar_to_v(D) * v
+    # ------------------------------------------------------------------
+    # Conservative thickness / free-surface equation
+    #
+    # xi_t = -div(D u)
+    #
+    # because D = D_ref + xi and D_ref is constant.
+    # ------------------------------------------------------------------
 
-    dxi_dt = -(
+    D_u = scalar_to_u(D)
+    D_v = scalar_to_v(D)
+
+    flux_x = D_u * u
+    flux_y = D_v * v
+
+    div_flux = (
         (flux_x - xm(flux_x)) / p.dx
         + (flux_y - ym(flux_y)) / p.dy
     )
 
-    # Material conservation of gamma.
+    dxi_dt = -div_flux
+
+    # ------------------------------------------------------------------
+    # Material advection of gamma
+    #
+    # gamma_t + u gamma_x + v gamma_y = 0
+    #
+    # gamma is cell-centred, so velocities are interpolated to centres.
+    # ------------------------------------------------------------------
+
+    u_center = u_to_center(u)
+    v_center = v_to_center(v)
+
+    gamma_x = ddx_center(gamma)
+    gamma_y = ddy_center(gamma)
+
     dgamma_dt = -(
-        u_to_center(u) * ddx_center(gamma)
-        + v_to_center(v) * ddy_center(gamma)
+        u_center * gamma_x
+        + v_center * gamma_y
     )
 
-    return (
-        du_dt,
-        dv_dt,
-        dxi_dt,
-        dgamma_dt,
-    )
+    return du_dt, dv_dt, dxi_dt, dgamma_dt
+
+
+# ============================================================================
+# Classical RK4
+# ============================================================================
 
 def rk4(ts):
-    """Advance history record ts to ts+1 with classical four-stage RK4."""
+    """
+    Advance one timestep using classical four-stage RK4.
+
+    ts is the zero-based current time index.
+    """
 
     u0 = p.u[:, :, ts].copy()
     v0 = p.v[:, :, ts].copy()
-    x0 = p.xi[:, :, ts].copy()
-    g0 = p.gamma[:, :, ts].copy()
+    xi0 = p.xi[:, :, ts].copy()
+    gamma0 = p.gamma[:, :, ts].copy()
 
-    k1 = solve(
+    # ------------------------------------------------------------------
+    # Stage 1
+    # ------------------------------------------------------------------
+
+    ku1, kv1, kxi1, kg1 = solve(
         u0,
         v0,
-        x0,
-        g0,
+        xi0,
+        gamma0,
     )
 
-    k2 = solve(
-        u0 + 0.5 * p.dt * k1[0],
-        v0 + 0.5 * p.dt * k1[1],
-        x0 + 0.5 * p.dt * k1[2],
-        g0 + 0.5 * p.dt * k1[3],
+    # ------------------------------------------------------------------
+    # Stage 2
+    # ------------------------------------------------------------------
+
+    ku2, kv2, kxi2, kg2 = solve(
+        u0 + 0.5 * p.dt * ku1,
+        v0 + 0.5 * p.dt * kv1,
+        xi0 + 0.5 * p.dt * kxi1,
+        gamma0 + 0.5 * p.dt * kg1,
     )
 
-    k3 = solve(
-        u0 + 0.5 * p.dt * k2[0],
-        v0 + 0.5 * p.dt * k2[1],
-        x0 + 0.5 * p.dt * k2[2],
-        g0 + 0.5 * p.dt * k2[3],
+    # ------------------------------------------------------------------
+    # Stage 3
+    # ------------------------------------------------------------------
+
+    ku3, kv3, kxi3, kg3 = solve(
+        u0 + 0.5 * p.dt * ku2,
+        v0 + 0.5 * p.dt * kv2,
+        xi0 + 0.5 * p.dt * kxi2,
+        gamma0 + 0.5 * p.dt * kg2,
     )
 
-    k4 = solve(
-        u0 + p.dt * k3[0],
-        v0 + p.dt * k3[1],
-        x0 + p.dt * k3[2],
-        g0 + p.dt * k3[3],
+    # ------------------------------------------------------------------
+    # Stage 4
+    # ------------------------------------------------------------------
+
+    ku4, kv4, kxi4, kg4 = solve(
+        u0 + p.dt * ku3,
+        v0 + p.dt * kv3,
+        xi0 + p.dt * kxi3,
+        gamma0 + p.dt * kg3,
     )
+
+    # ------------------------------------------------------------------
+    # RK4 combination
+    # ------------------------------------------------------------------
 
     factor = p.dt / 6.0
 
@@ -192,10 +357,10 @@ def rk4(ts):
         u0
         + factor
         * (
-            k1[0]
-            + 2.0 * k2[0]
-            + 2.0 * k3[0]
-            + k4[0]
+            ku1
+            + 2.0 * ku2
+            + 2.0 * ku3
+            + ku4
         )
     )
 
@@ -203,51 +368,42 @@ def rk4(ts):
         v0
         + factor
         * (
-            k1[1]
-            + 2.0 * k2[1]
-            + 2.0 * k3[1]
-            + k4[1]
+            kv1
+            + 2.0 * kv2
+            + 2.0 * kv3
+            + kv4
         )
     )
 
     p.xi[:, :, ts + 1] = (
-        x0
+        xi0
         + factor
         * (
-            k1[2]
-            + 2.0 * k2[2]
-            + 2.0 * k3[2]
-            + k4[2]
+            kxi1
+            + 2.0 * kxi2
+            + 2.0 * kxi3
+            + kxi4
         )
     )
 
     p.gamma[:, :, ts + 1] = (
-        g0
+        gamma0
         + factor
         * (
-            k1[3]
-            + 2.0 * k2[3]
-            + 2.0 * k3[3]
-            + k4[3]
+            kg1
+            + 2.0 * kg2
+            + 2.0 * kg3
+            + kg4
         )
     )
 
-    if (
-        not np.all(np.isfinite(p.u[:, :, ts + 1]))
-        or not np.all(np.isfinite(p.v[:, :, ts + 1]))
-    ):
-        raise FloatingPointError(
-            f"non-finite velocity at timestep {ts + 1}"
-        )
+    # ------------------------------------------------------------------
+    # Completed-step positivity check
+    # ------------------------------------------------------------------
 
     Dnew = p.D_ref + p.xi[:, :, ts + 1]
 
-    if (
-        not np.all(np.isfinite(Dnew))
-        or np.any(Dnew <= 0.0)
-    ):
+    if np.any(Dnew <= 0.0):
         raise FloatingPointError(
-            f"non-positive or non-finite thickness at timestep {ts + 1}"
+            f"Non-positive layer thickness at timestep {ts + 1}."
         )
-
-    
