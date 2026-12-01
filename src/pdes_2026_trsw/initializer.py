@@ -1,7 +1,7 @@
 """Initial conditions for the doubly-periodic, flat-bottom TRSW model."""
 
 import numpy as np
-import parameters as p
+from . import parameters as p
 
 
 def initial_theta_rho():

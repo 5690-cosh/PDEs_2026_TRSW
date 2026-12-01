@@ -1,7 +1,7 @@
 """Semi-discrete TRSW equations and classical RK4 on a periodic Arakawa C-grid."""
 
 import numpy as np
-import parameters as p
+from . import parameters as p
 
 
 def xp(a):
