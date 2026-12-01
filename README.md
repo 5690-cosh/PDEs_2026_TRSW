@@ -15,4 +15,6 @@ This repository contains the TRSW model, experiments and results of the MFC CDT 
 
 
 
+Repository was inspired by code from:
+https://github.com/arunprasaad2711/Youtube_Tutorials/tree/master/Scientific_models/SWE_Model
 
