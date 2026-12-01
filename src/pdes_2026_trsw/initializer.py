@@ -1,83 +1,76 @@
-"""Initial conditions for the doubly-periodic, flat-bottom TRSW model."""
+"""Faithful Python translation of initializer.f95.
+
+This version preserves the original Fortran initialization order, formulas,
+array shapes, and 1-based-to-0-based indexing correspondence. The original
+Fortran modules `params` and `model_vars` are represented by parameters.py.
+"""
 
 import numpy as np
 import parameters as p
 
 
-def initial_theta_rho():
-    """Smooth periodic physical relative-density contrast."""
-    return (
-        p.theta_rho_ref
-        + p.theta_rho_amplitude
-        * np.cos(2.0 * np.pi * (p.xx - p.xmin) / p.Lx)
-        * np.cos(2.0 * np.pi * (p.yy - p.ymin) / p.Ly)
-    )
-
-
-def thermal_initial_condition():
-    """Construct gamma_0 from exactly one selected thermal representation."""
-    theta_rho = initial_theta_rho()
-    mode = p.thermal_input_mode
-
-    if mode == "theta_rho":
-        supplied = theta_rho
-
-        if np.any(supplied < 0.0):
-            raise ValueError("theta_rho must be non-negative everywhere")
-
-        gamma0 = np.sqrt(supplied) / p.Fr
-
-    elif mode == "rho":
-        rho0 = p.rho_ref * (1.0 - theta_rho)
-        supplied = (p.rho_ref - rho0) / p.rho_ref
-
-        if np.any(supplied < 0.0):
-            raise ValueError("density produces negative theta_rho")
-
-        gamma0 = np.sqrt(supplied) / p.Fr
-
-    elif mode == "gamma":
-        gamma0 = np.sqrt(theta_rho) / p.Fr
-
-    else:
-        raise ValueError(
-            "thermal_input_mode must be 'rho', 'theta_rho', or 'gamma'"
-        )
-
-    if not np.all(np.isfinite(gamma0)):
-        raise ValueError("initial gamma contains non-finite values")
-
-    return gamma0
 def init():
-    """Populate the first prognostic record and validate positive thickness."""
+    """Initialize dimensions, grids, Coriolis parameter, and model state."""
 
-    p.u[:, :, 0] = 0.0
-    p.v[:, :, 0] = 0.0
+    # Fortran: do i1 = 1, nx
+    #              x(i1) = xstart + dx*float(i1-1)
+    #          end do
+    for i1 in range(1, p.nx + 1):
+        p.x[i1 - 1] = p.xstart + p.dx * np.float64(i1 - 1)
 
-    r2 = p.xx**2 + p.yy**2
+    # Fortran: do i1 = 1, ny
+    for i1 in range(1, p.ny + 1):
+        p.y[i1 - 1] = p.ystart + p.dy * np.float64(i1 - 1)
 
-    p.xi[:, :, 0] = (
-        p.xi_amplitude
-        * np.exp(-r2 / p.xi_sigma**2)
-    )
+    # Initializing the 2D meshgrid.
+    meshgrid2d(p.x, p.y, p.xx, p.yy, p.nx, p.ny)
 
-    p.gamma[:, :, 0] = thermal_initial_condition()
+    # Fortran: do i1 = 1, nt
+    for i1 in range(1, p.nt + 1):
+        p.t[i1 - 1] = p.tstart + p.dt * np.float64(i1 - 1)
 
-    D0 = p.D_ref + p.xi[:, :, 0]
-
-    if not np.all(np.isfinite(D0)) or np.any(D0 <= 0.0):
-        raise ValueError(
-            "initial condition produces non-positive layer thickness"
+    # Set up the Coriolis matrix.
+    # Fortran:
+    #   do i1 = 1, ny
+    #       f(:, i1) = 2.0*omega*sin(pi*y(i1)/Ly)
+    #   end do
+    for i1 in range(1, p.ny + 1):
+        p.f[:, i1 - 1] = (
+            np.float64(2.0)
+            * p.omega
+            * np.sin(p.pi * p.y[i1 - 1] / p.Ly)
         )
 
-    print("TRSW initial conditions created.")
-    print(
-        "Initial D range:",
-        float(D0.min()),
-        float(D0.max()),
+    print("Initialized dimensions!")
+
+    # Initialize model variables at the first Fortran timestep.
+    # Fortran u(:,:,1), v(:,:,1), h(:,:,1) correspond to NumPy index 0.
+    p.u[:, :, 0] = np.float64(0.0)
+    p.v[:, :, 0] = np.float64(0.0)
+    p.h[:, :, 0] = p.H0 - p.perturb * np.exp(
+        -(p.xx ** np.float64(2.0) + p.yy ** np.float64(2.0))
     )
-    print(
-        "Initial gamma range:",
-        float(p.gamma[:, :, 0].min()),
-        float(p.gamma[:, :, 0].max()),
-    )
+
+    print("Initialized Variables!")
+
+
+def meshgrid2d(x, y, x2, y2, nx, ny):
+    """Faithful counterpart of the Fortran meshgrid2d subroutine.
+
+    The output arrays are modified in place, corresponding to INTENT(OUT).
+    The resulting shapes are (nx, ny), matching the Fortran declarations.
+    """
+
+    # Fortran:
+    #   x2 = spread(x, 1, size(y))
+    #   y2 = spread(y, 2, size(x))
+    #
+    # Literal SPREAD semantics are retained. Because nx == ny in the supplied
+    # model, both assignments conform even though SPREAD inserts dimensions in
+    # opposite positions:
+    #   x2(i,j) = x(j)
+    #   y2(i,j) = y(i)
+    for j in range(ny):
+        for i in range(nx):
+            x2[i, j] = x[j]
+            y2[i, j] = y[i]

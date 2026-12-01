@@ -1,96 +1,45 @@
-"""Run the complete periodic C-grid TRSW model and save NetCDF output."""
-import numpy as np
+"""Faithful Python translation of main.f95.
+
+This file preserves the original Fortran program flow as closely as practical.
+It uses the combined parameters.py translation for both the original `params`
+and `model_vars` modules.
+"""
 
 import parameters as p
-from initializer import init
-from trsw_rk4 import rk4
+from swe_rk4 import rk4
 from saver import data_saver
-import diagnostics as dg
 
+from initializer import init
 
-def console_summary(ts):
-    local = dg.instantaneous_diagnostics(
-        p.u[:, :, ts],
-        p.v[:, :, ts],
-        p.xi[:, :, ts],
-        p.gamma[:, :, ts],
-    )
-
-    metrics = dg.scalar_metrics(
-        local["signed_jacobian"],
-        local["relative_vorticity"],
-        local["pv_source"],
-    )
-
-    mass = float(
-        np.sum(local["D"])
-        * p.dx
-        * p.dy
-    )
-
-    speed_max = max(
-        float(
-            np.max(
-                np.abs(
-                    p.u[:, :, ts]
-                )
-            )
-        ),
-        float(
-            np.max(
-                np.abs(
-                    p.v[:, :, ts]
-                )
-            )
-        ),
-    )
-
-    print(
-        f"step={ts:6d} "
-        f"time={p.t[ts]:10.5f} "
-        f"mass={mass:.12e} "
-        f"Dmin={local['D'].min():.6e} "
-        f"Dmax={local['D'].max():.6e} "
-        f"|U|max={speed_max:.6e} "
-        f"J_rms={metrics['signed_jacobian_rms']:.6e} "
-        f"zeta_rms={metrics['vorticity_rms']:.6e} "
-        f"max|zeta|={metrics['vorticity_max_abs']:.6e}"
-    )
 
 def main():
-    print(
-        "2D Thermal Rotating Shallow Water Model"
-    )
+    """Run the shallow-water model following the control flow of main.f95."""
 
-    print(
-        "Doubly periodic Arakawa C-grid / classical RK4"
-    )
-
-    print(
-        f"grid={p.nx}x{p.ny}, "
-        f"dt={p.dt}, "
-        f"nt={p.nt}, "
-        f"epsilon={p.epsilon}, "
-        f"Fr={p.Fr}"
-    )
+    print("Loaded Parameters and Variables ...")
 
     init()
-    console_summary(0)
+    print("Data initialized! Starting Calculations! ...")
 
-    for ts in range(
-        p.nt - 1
-    ):
-        rk4(ts)
+    # Fortran:
+    #   do i = 2, nt
+    #       call rk4(i-1)
+    #
+    # Python range excludes its upper endpoint, hence nt + 1.
+    # i deliberately retains its Fortran 1-based value because rk4() currently
+    # preserves the original Fortran timestep convention.
+    for i in range(2, p.nt + 1):
+        rk4(i - 1)
+        print(
+            "Calculations done for timestep t = ",
+            i - 1,
+            " of ",
+            p.nt - 1,
+            sep="",
+        )
 
-        if (
-            (ts + 1) % 100 == 0
-            or ts + 1 == p.nt - 1
-        ):
-            console_summary(
-                ts + 1
-            )
-
+    print("All Calculations done! Saving data! ...")
     data_saver()
+    print("All data saved successfully! Exiting ...")
 
 
 if __name__ == "__main__":
