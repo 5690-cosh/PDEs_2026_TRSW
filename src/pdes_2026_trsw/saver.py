@@ -2,8 +2,8 @@
 import numpy as np
 from netCDF4 import Dataset
 
-from . import parameters as p
-from . import diagnostics as dg
+import parameters as p
+import diagnostics as dg
 
 
 SPATIAL_DIAGNOSTICS = (

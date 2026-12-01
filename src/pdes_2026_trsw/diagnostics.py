@@ -4,9 +4,9 @@ Two-dimensional inputs use internal (x,y) ordering.  No function mutates the
 solver state.  Dynamical buoyancy is theta=gamma**2.
 """
 import numpy as np
-from . import parameters as p
+import parameters as p
 
-from .trsw_rk4 import (
+from trsw_rk4 import (
     xp,
     xm,
     yp,

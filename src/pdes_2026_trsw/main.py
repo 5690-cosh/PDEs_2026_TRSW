@@ -1,11 +1,11 @@
 """Run the complete periodic C-grid TRSW model and save NetCDF output."""
 import numpy as np
 
-from . import parameters as p
-from .initializer import init
-from .trsw_rk4 import rk4
-from .saver import data_saver
-from . import diagnostics as dg
+import parameters as p
+from initializer import init
+from trsw_rk4 import rk4
+from saver import data_saver
+import diagnostics as dg
 
 
 def console_summary(ts):
