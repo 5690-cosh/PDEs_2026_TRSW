@@ -1,11 +1,12 @@
 """Analytic, manufactured and NetCDF regression tests for the revised diagnostics."""
 import numpy as np
 import pytest
+import os
 
 import diagnostics as dg
 import parameters as p
 
-from saver import (
+from  saver import (
     data_saver,
     SPATIAL_DIAGNOSTICS,
     SCALAR_DIAGNOSTICS,
