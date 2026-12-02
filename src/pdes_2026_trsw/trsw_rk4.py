@@ -1,147 +1,485 @@
-"""Semi-discrete TRSW equations and classical RK4 on a periodic Arakawa C-grid."""
+"""Semi-discrete TRSW equations and classical RK4 on a bounded Arakawa C-grid."""
 
 import numpy as np
+
 import parameters as p
 
-
-def xp(a):
-    return np.roll(a, -1, axis=0)
-
-
-def xm(a):
-    return np.roll(a, 1, axis=0)
-
-
-def yp(a):
-    return np.roll(a, -1, axis=1)
-
-
-def ym(a):
-    return np.roll(a, 1, axis=1)
-
-
-def scalar_to_u(a):
-    return 0.5 * (a + xp(a))
+from solid_wall_operators import (
+    scalar_to_u,
+    scalar_to_v,
+    scalar_normal_gradient_to_u,
+    scalar_normal_gradient_to_v,
+    u_to_center,
+    v_to_center,
+    v_to_u,
+    u_to_v,
+    ddx_u,
+    ddy_u,
+    ddx_v,
+    ddy_v,
+    flux_divergence,
+    scalar_gradient_with_trace,
+    enforce_impermeability,
+)
 
 
-def scalar_to_v(a):
-    return 0.5 * (a + yp(a))
+def _validated_stage(
+    u,
+    v,
+    xi,
+    gamma,
+):
+    """Validate and prepare one RK4 stage state.
 
+    The wall-normal velocity condition
 
-def u_to_center(u):
-    return 0.5 * (u + xm(u))
+        n_hat . u = 0
 
+    is imposed before every RHS evaluation.
 
-def v_to_center(v):
-    return 0.5 * (v + ym(v))
+    The scalar prognostic variables are not projected at the walls.
+    In particular, gamma remains an interior cell-centred prognostic
+    field. The fixed geometric boundary trace C_gamma is supplied
+    only to boundary-aware operators that require it.
+    """
 
-
-def v_to_u(v):
-    return 0.25 * (
-        v
-        + ym(v)
-        + xp(v)
-        + xp(ym(v))
+    u, v = enforce_impermeability(
+        u,
+        v,
+        copy=True,
     )
 
-
-def u_to_v(u):
-    return 0.25 * (
-        u
-        + xm(u)
-        + yp(u)
-        + yp(xm(u))
+    D = (
+        p.D_ref
+        + np.asarray(
+            xi,
+            dtype=np.float64,
+        )
     )
 
+    gamma = np.asarray(
+        gamma,
+        dtype=np.float64,
+    )
 
-def ddx_center(a):
-    return (xp(a) - xm(a)) / (2.0 * p.dx)
-
-
-def ddy_center(a):
-    return (yp(a) - ym(a)) / (2.0 * p.dy)
-
-
-def ddx_u(a):
-    return (xp(a) - xm(a)) / (2.0 * p.dx)
-
-
-def ddy_u(a):
-    return (yp(a) - ym(a)) / (2.0 * p.dy)
-
-
-def ddx_v(a):
-    return (xp(a) - xm(a)) / (2.0 * p.dx)
-
-
-def ddy_v(a):
-    return (yp(a) - ym(a)) / (2.0 * p.dy)
-
-
-def solve(u, v, xi, gamma):
-    """Return tendencies for the prognostic state (u, v, xi, gamma)."""
-
-    D = p.D_ref + xi
-
-    if not np.all(np.isfinite(D)) or np.any(D <= 0.0):
+    if (
+        not np.all(
+            np.isfinite(D)
+        )
+        or np.any(
+            D <= 0.0
+        )
+    ):
         raise FloatingPointError(
-            "non-positive or non-finite layer thickness"
+            "non-positive or non-finite "
+            "layer thickness in RK stage"
         )
 
-    v_at_u = v_to_u(v)
-    u_at_v = u_to_v(u)
+    if (
+        not np.all(
+            np.isfinite(gamma)
+        )
+        or np.any(
+            gamma < 0.0
+        )
+    ):
+        raise FloatingPointError(
+            "negative or non-finite "
+            "gamma in RK stage"
+        )
+
+    return (
+        u,
+        v,
+        np.asarray(
+            xi,
+            dtype=np.float64,
+        ),
+        gamma,
+        D,
+    )
+
+
+def solve(
+    u,
+    v,
+    xi,
+    gamma,
+):
+    """Return the bounded-grid TRSW tendencies.
+
+    Prognostic variables are
+
+        u,
+        v,
+        xi,
+        gamma.
+
+    The governing equations are
+
+        epsilon (
+            u_t
+            + u u_x
+            + v u_y
+        )
+        - f0 v
+        + gamma (D gamma)_x
+        = 0,
+
+        epsilon (
+            v_t
+            + u v_x
+            + v v_y
+        )
+        + f0 u
+        + gamma (D gamma)_y
+        = 0,
+
+        xi_t
+        + div(D u_vec)
+        = 0,
+
+        gamma_t
+        + u gamma_x
+        + v gamma_y
+        = 0,
+
+    with
+
+        D = D_ref + xi.
+
+    The physical wall conditions are
+
+        u = 0
+
+    on west/east walls,
+
+        v = 0
+
+    on south/north walls, and
+
+        n_hat x grad(theta) = 0,
+
+    where
+
+        theta = gamma**2.
+
+    The thermal condition is represented through the fixed
+    geometric trace C_gamma rather than by overwriting the
+    prognostic gamma field.
+    """
+
+    (
+        u,
+        v,
+        xi,
+        gamma,
+        D,
+    ) = _validated_stage(
+        u,
+        v,
+        xi,
+        gamma,
+    )
+
+
+    # =============================================================
+    # Cross-grid velocity interpolation.
+    #
+    # v_at_u is v interpolated to u locations.
+    #
+    # u_at_v is u interpolated to v locations.
+    #
+    # The bounded interpolation operators do not wrap values from
+    # one physical wall to the opposite wall.
+    # =============================================================
+
+    v_at_u = v_to_u(
+        v
+    )
+
+    u_at_v = u_to_v(
+        u
+    )
+
+
+    # =============================================================
+    # Momentum advection.
+    #
+    # u equation:
+    #
+    #     u u_x + v u_y
+    #
+    # v equation:
+    #
+    #     u v_x + v v_y
+    #
+    # =============================================================
 
     adv_u = (
-        u * ddx_u(u)
-        + v_at_u * ddy_u(u)
+        u
+        * ddx_u(
+            u,
+            p.dx,
+        )
+        + v_at_u
+        * ddy_u(
+            u,
+            p.dy,
+        )
     )
 
     adv_v = (
-        u_at_v * ddx_v(v)
-        + v * ddy_v(v)
+        u_at_v
+        * ddx_v(
+            v,
+            p.dx,
+        )
+        + v
+        * ddy_v(
+            v,
+            p.dy,
+        )
     )
 
-    # epsilon Du/Dt + f zhat x u + gamma grad(D gamma) = 0.
-    Dgamma = D * gamma
+
+    # =============================================================
+    # Thermal-pressure force.
+    #
+    # The native TRSW force is retained:
+    #
+    #     gamma grad(D gamma).
+    #
+    # D gamma is scalar-centred.
+    #
+    # gamma is interpolated to the corresponding velocity faces.
+    #
+    # At physical walls, the fixed thermal trace C_gamma is supplied
+    # to the interpolation operator.
+    # =============================================================
+
+    Dgamma = (
+        D
+        * gamma
+    )
+
+    gamma_at_u = scalar_to_u(
+        gamma,
+        p.C_gamma,
+    )
+
+    gamma_at_v = scalar_to_v(
+        gamma,
+        p.C_gamma,
+    )
+
+    Dgamma_x_at_u = (
+        scalar_normal_gradient_to_u(
+            Dgamma,
+            p.dx,
+        )
+    )
+
+    Dgamma_y_at_v = (
+        scalar_normal_gradient_to_v(
+            Dgamma,
+            p.dy,
+        )
+    )
 
     pressure_u = (
-        scalar_to_u(gamma)
-        * (xp(Dgamma) - Dgamma)
-        / p.dx
+        gamma_at_u
+        * Dgamma_x_at_u
     )
 
     pressure_v = (
-        scalar_to_v(gamma)
-        * (yp(Dgamma) - Dgamma)
-        / p.dy
+        gamma_at_v
+        * Dgamma_y_at_v
     )
+
+
+    # =============================================================
+    # Momentum tendencies.
+    #
+    # From
+    #
+    # epsilon (
+    #     u_t + u u_x + v u_y
+    # )
+    # - f0 v
+    # + gamma (D gamma)_x
+    # = 0,
+    #
+    # we obtain
+    #
+    # u_t =
+    #
+    #     -(u u_x + v u_y)
+    #     + f0 v / epsilon
+    #     - gamma (D gamma)_x / epsilon.
+    #
+    # Similarly,
+    #
+    # v_t =
+    #
+    #     -(u v_x + v v_y)
+    #     - f0 u / epsilon
+    #     - gamma (D gamma)_y / epsilon.
+    # =============================================================
 
     du_dt = (
         -adv_u
-        + p.f0 * v_at_u / p.epsilon
-        - pressure_u / p.epsilon
+        + (
+            p.f0
+            * v_at_u
+            / p.epsilon
+        )
+        - (
+            pressure_u
+            / p.epsilon
+        )
     )
 
     dv_dt = (
         -adv_v
-        - p.f0 * u_at_v / p.epsilon
-        - pressure_v / p.epsilon
+        - (
+            p.f0
+            * u_at_v
+            / p.epsilon
+        )
+        - (
+            pressure_v
+            / p.epsilon
+        )
     )
 
+
+    # =============================================================
+    # Exact impermeability of the velocity tendencies.
+    #
+    # The wall-normal velocity components are fixed degrees of
+    # freedom:
+    #
+    #     u = 0
+    #
+    # at west/east walls and
+    #
+    #     v = 0
+    #
+    # at south/north walls.
+    #
+    # Their tendencies must therefore also be exactly zero.
+    # =============================================================
+
+    du_dt[0, :] = 0.0
+    du_dt[-1, :] = 0.0
+
+    dv_dt[:, 0] = 0.0
+    dv_dt[:, -1] = 0.0
+
+
+    # =============================================================
     # Conservative thickness equation.
-    flux_x = scalar_to_u(D) * u
-    flux_y = scalar_to_v(D) * v
+    #
+    #     D_t + div(D u_vec) = 0.
+    #
+    # Since
+    #
+    #     D = D_ref + xi
+    #
+    # with constant D_ref,
+    #
+    #     xi_t = -div(D u_vec).
+    #
+    # D is interpolated to the velocity faces.
+    # =============================================================
 
-    dxi_dt = -(
-        (flux_x - xm(flux_x)) / p.dx
-        + (flux_y - ym(flux_y)) / p.dy
+    D_at_u = scalar_to_u(
+        D
     )
 
-    # Material conservation of gamma.
-    dgamma_dt = -(
-        u_to_center(u) * ddx_center(gamma)
-        + v_to_center(v) * ddy_center(gamma)
+    D_at_v = scalar_to_v(
+        D
     )
+
+    flux_x = (
+        D_at_u
+        * u
+    )
+
+    flux_y = (
+        D_at_v
+        * v
+    )
+
+
+    # -------------------------------------------------------------
+    # Impermeability implies exactly zero normal thickness flux.
+    #
+    # These assignments are explicit even though u and v have
+    # already been projected to satisfy the wall condition.
+    # -------------------------------------------------------------
+
+    flux_x[0, :] = 0.0
+    flux_x[-1, :] = 0.0
+
+    flux_y[:, 0] = 0.0
+    flux_y[:, -1] = 0.0
+
+
+    dxi_dt = (
+        -flux_divergence(
+            flux_x,
+            flux_y,
+            p.dx,
+            p.dy,
+        )
+    )
+
+
+    # =============================================================
+    # Thermal advection.
+    #
+    #     gamma_t
+    #     + u gamma_x
+    #     + v gamma_y
+    #     = 0.
+    #
+    # gamma is cell-centred.
+    #
+    # The fixed geometric boundary trace C_gamma is supplied to the
+    # boundary-aware gradient operator.
+    #
+    # This permits a nonzero normal thermal gradient while enforcing
+    # the connected constant thermal trace.
+    # =============================================================
+
+    gamma_x, gamma_y = (
+        scalar_gradient_with_trace(
+            gamma,
+            p.dx,
+            p.dy,
+            p.C_gamma,
+        )
+    )
+
+    u_center = u_to_center(
+        u
+    )
+
+    v_center = v_to_center(
+        v
+    )
+
+    dgamma_dt = (
+        -(
+            u_center
+            * gamma_x
+            + v_center
+            * gamma_y
+        )
+    )
+
 
     return (
         du_dt,
@@ -150,104 +488,250 @@ def solve(u, v, xi, gamma):
         dgamma_dt,
     )
 
-def rk4(ts):
-    """Advance history record ts to ts+1 with classical four-stage RK4."""
 
-    u0 = p.u[:, :, ts].copy()
-    v0 = p.v[:, :, ts].copy()
-    x0 = p.xi[:, :, ts].copy()
-    g0 = p.gamma[:, :, ts].copy()
+def _stage(
+    base,
+    tendency,
+    factor,
+):
+    """Construct an intermediate RK4 stage state."""
 
-    k1 = solve(
+    return tuple(
+        q
+        + factor * k
+        for q, k in zip(
+            base,
+            tendency,
+        )
+    )
+
+
+def rk4(
+    ts,
+):
+    """Advance history record ts to ts+1 with classical RK4.
+
+    Boundary conditions are enforced before every RHS evaluation and
+    again on the completed RK4 state.
+    """
+
+    # =============================================================
+    # Completed state at the beginning of the timestep.
+    # =============================================================
+
+    state0 = (
+        p.u[:, :, ts].copy(),
+        p.v[:, :, ts].copy(),
+        p.xi[:, :, ts].copy(),
+        p.gamma[:, :, ts].copy(),
+    )
+
+
+    # -------------------------------------------------------------
+    # Enforce impermeability before the first RHS evaluation.
+    # -------------------------------------------------------------
+
+    u0, v0 = enforce_impermeability(
+        state0[0],
+        state0[1],
+        copy=True,
+    )
+
+    state0 = (
         u0,
         v0,
-        x0,
-        g0,
+        state0[2],
+        state0[3],
+    )
+
+
+    # =============================================================
+    # RK4 stage 1.
+    # =============================================================
+
+    k1 = solve(
+        *state0
+    )
+
+
+    # =============================================================
+    # RK4 stage 2.
+    #
+    # solve() itself enforces the wall conditions on the intermediate
+    # velocity state before evaluating the RHS.
+    # =============================================================
+
+    state2 = _stage(
+        state0,
+        k1,
+        0.5 * p.dt,
     )
 
     k2 = solve(
-        u0 + 0.5 * p.dt * k1[0],
-        v0 + 0.5 * p.dt * k1[1],
-        x0 + 0.5 * p.dt * k1[2],
-        g0 + 0.5 * p.dt * k1[3],
+        *state2
+    )
+
+
+    # =============================================================
+    # RK4 stage 3.
+    # =============================================================
+
+    state3 = _stage(
+        state0,
+        k2,
+        0.5 * p.dt,
     )
 
     k3 = solve(
-        u0 + 0.5 * p.dt * k2[0],
-        v0 + 0.5 * p.dt * k2[1],
-        x0 + 0.5 * p.dt * k2[2],
-        g0 + 0.5 * p.dt * k2[3],
+        *state3
+    )
+
+
+    # =============================================================
+    # RK4 stage 4.
+    # =============================================================
+
+    state4 = _stage(
+        state0,
+        k3,
+        p.dt,
     )
 
     k4 = solve(
-        u0 + p.dt * k3[0],
-        v0 + p.dt * k3[1],
-        x0 + p.dt * k3[2],
-        g0 + p.dt * k3[3],
+        *state4
     )
 
-    factor = p.dt / 6.0
 
-    p.u[:, :, ts + 1] = (
-        u0
+    # =============================================================
+    # Classical RK4 combination.
+    #
+    # q_(n+1) =
+    #
+    #     q_n
+    #     + dt/6
+    #       (
+    #           k1
+    #           + 2 k2
+    #           + 2 k3
+    #           + k4
+    #       ).
+    # =============================================================
+
+    factor = (
+        p.dt
+        / 6.0
+    )
+
+    new = tuple(
+        q
         + factor
         * (
-            k1[0]
-            + 2.0 * k2[0]
-            + 2.0 * k3[0]
-            + k4[0]
+            a
+            + 2.0 * b
+            + 2.0 * c
+            + d
         )
+        for (
+            q,
+            a,
+            b,
+            c,
+            d,
+        ) in zip(
+            state0,
+            k1,
+            k2,
+            k3,
+            k4,
+        )
+    )
+
+
+    # =============================================================
+    # Enforce exact wall-normal velocity on the completed state.
+    # =============================================================
+
+    unew, vnew = (
+        enforce_impermeability(
+            new[0],
+            new[1],
+            copy=True,
+        )
+    )
+
+    xinew = new[2]
+    gammanew = new[3]
+
+
+    # =============================================================
+    # Completed-state validation.
+    # =============================================================
+
+    if (
+        not np.all(
+            np.isfinite(unew)
+        )
+        or not np.all(
+            np.isfinite(vnew)
+        )
+    ):
+        raise FloatingPointError(
+            "non-finite velocity at "
+            f"timestep {ts + 1}"
+        )
+
+
+    Dnew = (
+        p.D_ref
+        + xinew
+    )
+
+    if (
+        not np.all(
+            np.isfinite(Dnew)
+        )
+        or np.any(
+            Dnew <= 0.0
+        )
+    ):
+        raise FloatingPointError(
+            "non-positive or non-finite "
+            "thickness at "
+            f"timestep {ts + 1}"
+        )
+
+
+    if (
+        not np.all(
+            np.isfinite(gammanew)
+        )
+        or np.any(
+            gammanew < 0.0
+        )
+    ):
+        raise FloatingPointError(
+            "negative or non-finite "
+            "gamma at "
+            f"timestep {ts + 1}"
+        )
+
+
+    # =============================================================
+    # Store completed prognostic state.
+    # =============================================================
+
+    p.u[:, :, ts + 1] = (
+        unew
     )
 
     p.v[:, :, ts + 1] = (
-        v0
-        + factor
-        * (
-            k1[1]
-            + 2.0 * k2[1]
-            + 2.0 * k3[1]
-            + k4[1]
-        )
+        vnew
     )
 
     p.xi[:, :, ts + 1] = (
-        x0
-        + factor
-        * (
-            k1[2]
-            + 2.0 * k2[2]
-            + 2.0 * k3[2]
-            + k4[2]
-        )
+        xinew
     )
 
     p.gamma[:, :, ts + 1] = (
-        g0
-        + factor
-        * (
-            k1[3]
-            + 2.0 * k2[3]
-            + 2.0 * k3[3]
-            + k4[3]
-        )
+        gammanew
     )
-
-    if (
-        not np.all(np.isfinite(p.u[:, :, ts + 1]))
-        or not np.all(np.isfinite(p.v[:, :, ts + 1]))
-    ):
-        raise FloatingPointError(
-            f"non-finite velocity at timestep {ts + 1}"
-        )
-
-    Dnew = p.D_ref + p.xi[:, :, ts + 1]
-
-    if (
-        not np.all(np.isfinite(Dnew))
-        or np.any(Dnew <= 0.0)
-    ):
-        raise FloatingPointError(
-            f"non-positive or non-finite thickness at timestep {ts + 1}"
-        )
-
-    

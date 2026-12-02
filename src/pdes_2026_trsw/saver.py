@@ -1,10 +1,39 @@
-"""NetCDF output, including two-pass streaming diagnostics."""
+"""NetCDF output for the solid-wall TRSW model.
+
+The saver preserves the diagnostic structure of the authoritative periodic
+implementation while adapting the coordinate dimensions to the bounded
+Arakawa C-grid.
+
+Internal prognostic ordering:
+
+    scalar fields : (x, y, time)
+    u             : (x_u, y, time)
+    v             : (x, y_v, time)
+
+NetCDF ordering:
+
+    scalar fields : (time, y, x)
+    u             : (time, y, x_u)
+    v             : (time, y_v, x)
+
+The PV budget is evaluated in two passes:
+
+1. Compute and save all instantaneous diagnostics, including q.
+2. Use the saved q history to diagnose q_t, the material PV tendency,
+   and the PV-budget residual.
+"""
+
 import numpy as np
+
 from netCDF4 import Dataset
 
 import parameters as p
 import diagnostics as dg
 
+
+# ---------------------------------------------------------------------
+# Spatial scalar-centred diagnostics.
+# ---------------------------------------------------------------------
 
 SPATIAL_DIAGNOSTICS = (
     "D",
@@ -22,6 +51,10 @@ SPATIAL_DIAGNOSTICS = (
 )
 
 
+# ---------------------------------------------------------------------
+# Scalar time-series diagnostics.
+# ---------------------------------------------------------------------
+
 SCALAR_DIAGNOSTICS = (
     "signed_jacobian_rms",
     "vorticity_rms",
@@ -33,90 +66,118 @@ SCALAR_DIAGNOSTICS = (
 )
 
 
-def _xy_to_yx(a):
-    return np.asarray(
-        a,
-        dtype=np.float64,
-    ).T
-
-def _create_field(
+def _field(
     nc,
     name,
+    dimensions,
     fill_value=None,
 ):
-    kwargs = {
-        "compression": "zlib",
+    """Create a compressed float64 NetCDF variable."""
+
+    options = {
+        "zlib": True,
         "complevel": 2,
         "shuffle": True,
     }
 
     if fill_value is not None:
-        kwargs["fill_value"] = (
-            fill_value
-        )
+        options["fill_value"] = fill_value
 
     return nc.createVariable(
         name,
         "f8",
-        (
-            "time",
-            "y",
-            "x",
-        ),
-        **kwargs,
+        dimensions,
+        **options,
     )
 
-
-def _metadata(
-    var,
-    long_name,
-    formula=None,
-    units="1",
-):
-    var.long_name = long_name
-    var.units = units
-
-    if formula is not None:
-        var.formula = formula
 
 def data_saver(
     filename=None,
 ):
-    """Write state and diagnostics; diagnostic histories are never allocated."""
-    filename = (
-        p.fname
-        if filename is None
-        else str(filename)
-    )
+    """Save prognostic fields and diagnostics to NetCDF.
+
+    Parameters
+    ----------
+    filename : str or path-like, optional
+        Output filename. If omitted, ``parameters.fname`` is used.
+
+    Notes
+    -----
+    The PV-budget diagnostics require at least three saved time
+    records because second-order temporal derivatives are used.
+
+    The saved PV definitions are
+
+        total_vorticity
+            =
+            f0
+            + epsilon * relative_vorticity,
+
+        potential_vorticity
+            =
+            total_vorticity / D,
+
+        pv_source
+            =
+            signed_jacobian / (2 D),
+
+        material_pv_tendency
+            =
+            q_t
+            + u_c q_x
+            + v_c q_y,
+
+        pv_budget_residual
+            =
+            material_pv_tendency
+            - pv_source.
+    """
+
+    if filename is None:
+        filename = p.fname
+    else:
+        filename = str(filename)
+
+    # =============================================================
+    # Validate the saved time axis.
+    # =============================================================
 
     if p.nt < 3:
         raise ValueError(
-            "two-pass second-order PV diagnostics require at least three records"
+            "PV tendency diagnostics require "
+            "at least three time records"
         )
 
-    diffs = np.diff(
-        p.t
-    )
+    time_differences = np.diff(p.t)
 
     record_dt = float(
-        diffs[0]
+        time_differences[0]
     )
 
     if not np.allclose(
-        diffs,
+        time_differences,
         record_dt,
-        rtol=1e-12,
-        atol=1e-15,
+        rtol=1.0e-12,
+        atol=1.0e-15,
     ):
         raise ValueError(
-            "saved times must be uniformly spaced"
+            "saved times must be "
+            "uniformly spaced"
         )
+
+    # =============================================================
+    # Create NetCDF file.
+    # =============================================================
 
     with Dataset(
         filename,
         "w",
         format="NETCDF4",
     ) as nc:
+
+        # =========================================================
+        # Dimensions.
+        # =========================================================
 
         nc.createDimension(
             "x",
@@ -129,91 +190,137 @@ def data_saver(
         )
 
         nc.createDimension(
+            "x_u",
+            p.nx + 1,
+        )
+
+        nc.createDimension(
+            "y_v",
+            p.ny + 1,
+        )
+
+        nc.createDimension(
             "time",
             p.nt,
         )
 
-        coords = {
-            "x": (
+        # =========================================================
+        # Coordinate variables.
+        # =========================================================
+
+        coordinate_data = (
+            (
+                "x",
                 "x",
                 p.x,
                 "scalar-centre x coordinate",
             ),
-            "y": (
+            (
+                "y",
                 "y",
                 p.y,
                 "scalar-centre y coordinate",
             ),
-            "x_u": (
-                "x",
+            (
+                "x_u",
+                "x_u",
                 p.xu,
-                "u-face x coordinate",
+                "u-face x coordinate including walls",
             ),
-            "y_v": (
-                "y",
+            (
+                "y_v",
+                "y_v",
                 p.yv,
-                "v-face y coordinate",
+                "v-face y coordinate including walls",
             ),
-            "time": (
+            (
+                "time",
                 "time",
                 p.t,
                 "model time",
             ),
-        }
+        )
 
         for (
             name,
-            (
-                dim,
-                values,
-                long_name,
-            ),
-        ) in coords.items():
+            dimension,
+            values,
+            long_name,
+        ) in coordinate_data:
 
-            var = nc.createVariable(
+            variable = nc.createVariable(
                 name,
                 "f8",
-                (dim,),
+                (dimension,),
             )
 
-            var[:] = values
-            var.long_name = long_name
-            var.units = "1"
+            variable[:] = values
 
-        state = {
-            name: _create_field(
-                nc,
-                name,
-            )
-            for name in (
-                "u",
-                "v",
-                "xi",
-                "gamma",
-            )
-        }
+            variable.long_name = long_name
+            variable.units = "1"
 
-        _metadata(
-            state["u"],
-            "x velocity at C-grid u faces",
+        # =========================================================
+        # Prognostic variables.
+        # =========================================================
+
+        u_variable = _field(
+            nc,
+            "u",
+            (
+                "time",
+                "y",
+                "x_u",
+            ),
         )
 
-        _metadata(
-            state["v"],
-            "y velocity at C-grid v faces",
+        v_variable = _field(
+            nc,
+            "v",
+            (
+                "time",
+                "y_v",
+                "x",
+            ),
         )
 
-        _metadata(
-            state["xi"],
-            "free-surface displacement",
+        xi_variable = _field(
+            nc,
+            "xi",
+            (
+                "time",
+                "y",
+                "x",
+            ),
         )
 
-        _metadata(
-            state["gamma"],
-            "TRSW square-root model-buoyancy variable",
+        gamma_variable = _field(
+            nc,
+            "gamma",
+            (
+                "time",
+                "y",
+                "x",
+            ),
         )
 
-        state["u"][:] = np.transpose(
+        # ---------------------------------------------------------
+        # Convert internal ordering to NetCDF ordering.
+        #
+        # Internal:
+        #
+        #     u     : (x_u, y, time)
+        #     v     : (x, y_v, time)
+        #     xi    : (x, y, time)
+        #     gamma : (x, y, time)
+        #
+        # NetCDF:
+        #
+        #     u     : (time, y, x_u)
+        #     v     : (time, y_v, x)
+        #     scalar: (time, y, x)
+        # ---------------------------------------------------------
+
+        u_variable[:] = np.transpose(
             p.u,
             (
                 2,
@@ -222,7 +329,7 @@ def data_saver(
             ),
         )
 
-        state["v"][:] = np.transpose(
+        v_variable[:] = np.transpose(
             p.v,
             (
                 2,
@@ -230,7 +337,8 @@ def data_saver(
                 0,
             ),
         )
-        state["xi"][:] = np.transpose(
+
+        xi_variable[:] = np.transpose(
             p.xi,
             (
                 2,
@@ -239,7 +347,7 @@ def data_saver(
             ),
         )
 
-        state["gamma"][:] = np.transpose(
+        gamma_variable[:] = np.transpose(
             p.gamma,
             (
                 2,
@@ -248,323 +356,517 @@ def data_saver(
             ),
         )
 
-        fields = {
-            name: _create_field(
-                nc,
-                name,
-                (
-                    np.nan
-                    if name
-                    == "misalignment_angle"
-                    else None
-                ),
-            )
-            for name
-            in SPATIAL_DIAGNOSTICS
-        }
+        # ---------------------------------------------------------
+        # Prognostic metadata.
+        # ---------------------------------------------------------
 
-        series = {
-            name: nc.createVariable(
+        u_variable.long_name = (
+            "x velocity at bounded "
+            "C-grid u faces"
+        )
+
+        v_variable.long_name = (
+            "y velocity at bounded "
+            "C-grid v faces"
+        )
+
+        xi_variable.long_name = (
+            "free-surface displacement"
+        )
+
+        gamma_variable.long_name = (
+            "TRSW square-root "
+            "model-buoyancy variable"
+        )
+
+        u_variable.units = "1"
+        v_variable.units = "1"
+        xi_variable.units = "1"
+        gamma_variable.units = "1"
+
+        # =========================================================
+        # Spatial diagnostic variables.
+        # =========================================================
+
+        spatial_variables = {}
+
+        for name in SPATIAL_DIAGNOSTICS:
+
+            if name == "misalignment_angle":
+
+                spatial_variables[name] = _field(
+                    nc,
+                    name,
+                    (
+                        "time",
+                        "y",
+                        "x",
+                    ),
+                    fill_value=np.nan,
+                )
+
+            else:
+
+                spatial_variables[name] = _field(
+                    nc,
+                    name,
+                    (
+                        "time",
+                        "y",
+                        "x",
+                    ),
+                )
+
+        # =========================================================
+        # Scalar diagnostic time series.
+        # =========================================================
+
+        scalar_variables = {}
+
+        for name in SCALAR_DIAGNOSTICS:
+
+            scalar_variables[name] = nc.createVariable(
                 name,
                 "f8",
                 ("time",),
             )
-            for name
-            in SCALAR_DIAGNOSTICS
-        }
 
-        descriptions = {
-            "D": (
-                "active-layer thickness",
+        # =========================================================
+        # Diagnostic formulas.
+        # =========================================================
+
+        formulas = {
+            "D":
                 "D_ref + xi",
-            ),
 
-            "theta": (
-                "nondimensional model buoyancy",
+            "theta":
                 "gamma**2",
-            ),
 
-            "theta_rho": (
-                "relative density contrast",
+            "theta_rho":
                 "Fr**2 * theta",
-            ),
-          "rho": (
-                "active-layer density",
-                "rho_ref * (1-theta_rho)",
-            ),
 
-            "misalignment_angle": (
-                "angle between grad(D) and grad(theta), radians on [0,pi]",
-                None,
-            ),
+            "rho":
+                "rho_ref * (1 - theta_rho)",
 
-            "signed_jacobian": (
-                "signed thickness-model-buoyancy Jacobian",
-                "D_x*theta_y-D_y*theta_x",
-            ),
+            "misalignment_angle":
+                "angle(grad(D), grad(theta))",
 
-            "relative_vorticity": (
-                "cell-centred relative vorticity",
-                "v_x-u_y",
-            ),
+            "signed_jacobian":
+                (
+                    "D_x * theta_y "
+                    "- D_y * theta_x"
+                ),
 
-            "total_vorticity": (
-                "epsilon-weighted total vorticity",
-                "f0+epsilon*relative_vorticity",
-            ),
+            "relative_vorticity":
+                "v_x - u_y",
 
-            "potential_vorticity": (
-                "TRSW potential vorticity",
-                "total_vorticity/D",
-            ),
+            "total_vorticity":
+                (
+                    "f0 + epsilon * "
+                    "relative_vorticity"
+                ),
 
-            "pv_source": (
-                "theoretical TRSW material-PV source",
-                "signed_jacobian/(2*D)",
-            ),
+            "potential_vorticity":
+                "total_vorticity / D",
 
-            "material_pv_tendency": (
-                "diagnosed material PV tendency",
-                "q_t+u_c*q_x+v_c*q_y",
-            ),
+            "pv_source":
+                (
+                    "signed_jacobian / "
+                    "(2 * D)"
+                ),
 
-            "pv_budget_residual": (
-                "PV-budget residual",
-                "material_pv_tendency-pv_source",
-            ),
+            "material_pv_tendency":
+                (
+                    "q_t + "
+                    "u_center * q_x + "
+                    "v_center * q_y"
+                ),
+
+            "pv_budget_residual":
+                (
+                    "material_pv_tendency "
+                    "- pv_source"
+                ),
         }
 
-        for (
-            name,
-            (
-                long_name,
-                formula,
-            ),
-        ) in descriptions.items():
-
-            _metadata(
-                fields[name],
-                long_name,
-                formula,
-                (
-                    "radian"
-                    if name
-                    == "misalignment_angle"
-                    else "1"
-                ),
-            )
+        # =========================================================
+        # Spatial diagnostic metadata.
+        # =========================================================
 
         for (
             name,
-            var,
-        ) in series.items():
+            variable,
+        ) in spatial_variables.items():
 
-            var.long_name = (
-                name.replace(
-                    "_",
-                    " ",
-                )
+            variable.long_name = name.replace(
+                "_",
+                " ",
             )
 
-            var.units = "1"
+            if name == "misalignment_angle":
+                variable.units = "radian"
+            else:
+                variable.units = "1"
 
-        nc.Conventions = (
-            "CF-1.10"
-        )
+            variable.formula = formulas[name]
+
+        # =========================================================
+        # Scalar diagnostic metadata.
+        # =========================================================
+
+        for (
+            name,
+            variable,
+        ) in scalar_variables.items():
+
+            variable.long_name = name.replace(
+                "_",
+                " ",
+            )
+
+            variable.units = "1"
+
+        # =========================================================
+        # Global metadata.
+        # =========================================================
+
+        nc.Conventions = "CF-1.10"
 
         nc.title = (
-            "Doubly-periodic flat-bottom Thermal Rotating Shallow Water model"
+            "Closed-basin solid-wall "
+            "Thermal Rotating "
+            "Shallow Water model"
         )
 
         nc.internal_array_order = (
-            "(x,y,time)"
+            "scalar (x,y,time); "
+            "u (x_u,y,time); "
+            "v (x,y_v,time)"
         )
 
-        nc.netcdf_field_order = (
+        nc.netcdf_scalar_order = (
             "(time,y,x)"
         )
 
-        nc.setncattr(
-            "epsilon",
-            float(p.epsilon),
-        )
-        nc.setncattr(
-            "Froude_number",
-            float(p.Fr),
+        nc.wall_conditions = (
+            "n dot u = 0; "
+            "n cross grad(theta) = 0"
         )
 
-        nc.setncattr(
-            "f0",
-            float(p.f0),
+        nc.thermal_boundary_treatment = (
+            "fixed connected boundary "
+            "trace used by wall-aware "
+            "stencils; no stagewise "
+            "projection"
         )
 
-        nc.setncattr(
-            "D_ref",
-            float(p.D_ref),
+        nc.grid_description = (
+            "bounded Arakawa C-grid; "
+            "scalar centres lie half a "
+            "cell inside the walls; "
+            "u and v normal faces include "
+            "the physical walls"
         )
 
-        nc.setncattr(
-            "rho_ref",
-            float(p.rho_ref),
+        nc.pv_definition = (
+            "q = "
+            "(f0 + epsilon*zeta) / D"
         )
 
-        nc.setncattr(
-            "diagnostic_gradient_relative_tolerance",
-            float(
-                p.diagnostic_gradient_relative_tolerance
+        nc.pv_source_definition = (
+            "J(D,theta) / (2*D)"
+        )
+
+        # ---------------------------------------------------------
+        # Model parameters as global attributes.
+        # ---------------------------------------------------------
+
+        parameter_attributes = (
+            (
+                "epsilon",
+                p.epsilon,
+            ),
+            (
+                "Froude_number",
+                p.Fr,
+            ),
+            (
+                "f0",
+                p.f0,
+            ),
+            (
+                "D_ref",
+                p.D_ref,
+            ),
+            (
+                "rho_ref",
+                p.rho_ref,
+            ),
+            (
+                "C_theta",
+                p.C_theta,
+            ),
+            (
+                "C_gamma",
+                p.C_gamma,
             ),
         )
 
-        nc.setncattr(
-            "diagnostic_gradient_absolute_tolerance",
-            float(
-                p.diagnostic_gradient_absolute_tolerance
-            ),
-        )
+        for (
+            name,
+            value,
+        ) in parameter_attributes:
 
-        # Pass 1: state-local diagnostics, written one record at a time.
+            nc.setncattr(
+                name,
+                float(value),
+            )
+
+        # =========================================================
+        # PASS 1
+        #
+        # Instantaneous diagnostics.
+        #
+        # This pass computes all diagnostics that depend only on one
+        # completed prognostic state.
+        # =========================================================
+
         for ts in range(
             p.nt
         ):
-            local = (
-                dg.instantaneous_diagnostics(
-                    p.u[:, :, ts],
-                    p.v[:, :, ts],
-                    p.xi[:, :, ts],
-                    p.gamma[:, :, ts],
-                )
+
+            local = dg.instantaneous_diagnostics(
+                p.u[
+                    :,
+                    :,
+                    ts,
+                ],
+                p.v[
+                    :,
+                    :,
+                    ts,
+                ],
+                p.xi[
+                    :,
+                    :,
+                    ts,
+                ],
+                p.gamma[
+                    :,
+                    :,
+                    ts,
+                ],
             )
 
-            for name in (
-                SPATIAL_DIAGNOSTICS[:10]
-            ):
-                values = _xy_to_yx(
+            # -----------------------------------------------------
+            # Save the first ten spatial diagnostics.
+            #
+            # The final two diagnostics,
+            #
+            #     material_pv_tendency
+            #     pv_budget_residual
+            #
+            # require q_t and are therefore written in pass 2.
+            # -----------------------------------------------------
+
+            for name in SPATIAL_DIAGNOSTICS[:10]:
+
+                array_yx = np.asarray(
                     local[name]
-                )
+                ).T
 
-                fields[name][ts] = (
-                    np.ma.masked_invalid(
-                        values
+                if name == "misalignment_angle":
+
+                    spatial_variables[name][ts] = (
+                        np.ma.masked_invalid(
+                            array_yx
+                        )
                     )
-                    if name
-                    == "misalignment_angle"
-                    else values
-                )
 
-            metrics = (
-                dg.scalar_metrics(
-                    local[
-                        "signed_jacobian"
-                    ],
-                    local[
-                        "relative_vorticity"
-                    ],
-                    local[
-                        "pv_source"
-                    ],
-                )
+                else:
+
+                    spatial_variables[name][ts] = (
+                        array_yx
+                    )
+
+            # -----------------------------------------------------
+            # Instantaneous scalar metrics.
+            # -----------------------------------------------------
+
+            metrics = dg.scalar_metrics(
+                local[
+                    "signed_jacobian"
+                ],
+                local[
+                    "relative_vorticity"
+                ],
+                local[
+                    "pv_source"
+                ],
             )
+
             for (
                 name,
                 value,
             ) in metrics.items():
 
-                series[name][ts] = (
-                    value
-                )
+                scalar_variables[name][ts] = value
 
-        # Pass 2: q_t uses neighbouring records; no full tendency history is allocated.
-        qvar = fields[
+        # =========================================================
+        # PASS 2
+        #
+        # Temporal PV derivative and PV-budget diagnostics.
+        #
+        # q has already been written for every time record.
+        # =========================================================
+
+        q_variable = spatial_variables[
             "potential_vorticity"
         ]
 
         for ts in range(
             p.nt
         ):
+
+            # -----------------------------------------------------
+            # Second-order temporal derivative.
+            #
+            # NetCDF q ordering is
+            #
+            #     (time, y, x).
+            # -----------------------------------------------------
+
             if ts == 0:
-                qt_yx = (
-                    -3.0 * qvar[0]
-                    + 4.0 * qvar[1]
-                    - qvar[2]
+
+                q_t_yx = (
+                    -3.0
+                    * q_variable[0]
+                    + 4.0
+                    * q_variable[1]
+                    - q_variable[2]
                 ) / (
                     2.0
                     * record_dt
                 )
 
             elif ts == p.nt - 1:
-                qt_yx = (
-                    3.0 * qvar[-1]
-                    - 4.0 * qvar[-2]
-                    + qvar[-3]
+
+                q_t_yx = (
+                    3.0
+                    * q_variable[-1]
+                    - 4.0
+                    * q_variable[-2]
+                    + q_variable[-3]
                 ) / (
                     2.0
                     * record_dt
                 )
 
             else:
-                qt_yx = (
-                    qvar[ts + 1]
-                    - qvar[ts - 1]
+
+                q_t_yx = (
+                    q_variable[
+                        ts + 1
+                    ]
+                    - q_variable[
+                        ts - 1
+                    ]
                 ) / (
                     2.0
                     * record_dt
                 )
+
+            # -----------------------------------------------------
+            # Convert back to internal (x, y) ordering.
+            # -----------------------------------------------------
+
             q = np.asarray(
-                qvar[ts],
-                dtype=np.float64,
+                q_variable[ts]
             ).T
 
-            qt = np.asarray(
-                qt_yx,
-                dtype=np.float64,
+            q_t = np.asarray(
+                q_t_yx
             ).T
 
-            tendency = (
-                dg.material_pv_tendency(
-                    qt,
-                    q,
-                    p.u[:, :, ts],
-                    p.v[:, :, ts],
-                )
+            # -----------------------------------------------------
+            # Diagnosed material PV tendency.
+            #
+            #     Dq/Dt =
+            #
+            #         q_t
+            #         + u_c q_x
+            #         + v_c q_y.
+            # -----------------------------------------------------
+
+            tendency = dg.material_pv_tendency(
+                q_t,
+                q,
+                p.u[
+                    :,
+                    :,
+                    ts,
+                ],
+                p.v[
+                    :,
+                    :,
+                    ts,
+                ],
             )
 
+            # -----------------------------------------------------
+            # Theoretical PV source.
+            # -----------------------------------------------------
+
             source = np.asarray(
-                fields[
+                spatial_variables[
                     "pv_source"
-                ][ts],
-                dtype=np.float64,
+                ][ts]
             ).T
+
+            # -----------------------------------------------------
+            # PV-budget residual.
+            #
+            #     residual =
+            #
+            #         diagnosed material tendency
+            #         - theoretical source.
+            # -----------------------------------------------------
 
             residual = (
                 tendency
                 - source
             )
 
-            fields[
+            # -----------------------------------------------------
+            # Save spatial PV-budget diagnostics.
+            # -----------------------------------------------------
+
+            spatial_variables[
                 "material_pv_tendency"
-            ][ts] = _xy_to_yx(
-                tendency
-            )
+            ][ts] = tendency.T
 
-            fields[
+            spatial_variables[
                 "pv_budget_residual"
-            ][ts] = _xy_to_yx(
-                residual
-            )
+            ][ts] = residual.T
 
-            series[
+            # -----------------------------------------------------
+            # Save scalar PV-budget metrics.
+            # -----------------------------------------------------
+
+            scalar_variables[
                 "material_pv_tendency_rms"
             ][ts] = dg.rms(
                 tendency
             )
 
-            series[
+            scalar_variables[
                 "pv_budget_residual_rms"
             ][ts] = dg.rms(
                 residual
             )
 
     print(
-        "Saved TRSW output to",
+        "Saved solid-wall TRSW "
+        "output to",
         filename,
     )
