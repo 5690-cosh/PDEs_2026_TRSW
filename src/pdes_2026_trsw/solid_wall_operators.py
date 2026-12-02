@@ -1,619 +1,713 @@
-"""Boundary-aware second-order operators for a bounded Arakawa C-grid.
-
-No function uses periodic wrapping. Array ordering is (x, y):
-
-    scalar fields : (nx, ny)
-    u             : (nx+1, ny)
-    v             : (nx, ny+1)
-    corner fields : (nx+1, ny+1)
-
-The physical walls are represented explicitly by the outer u and v faces.
 """
+Bounded Arakawa C-grid spatial operators for the solid-wall TRSW model.
 
-from __future__ import annotations
+This module contains the spatial operators required by the frozen
+solid-wall numerical design.
+
+Important conventions
+---------------------
+Scalar fields:
+    shape = (nx, ny)
+
+u velocity:
+    shape = (nx + 1, ny)
+
+v velocity:
+    shape = (nx, ny + 1)
+
+Native relative vorticity:
+    shape = (nx + 1, ny + 1)
+
+The outer u faces coincide with the west/east physical walls.
+
+The outer v faces coincide with the south/north physical walls.
+
+No operator in this module uses periodic wrapping or opposite-wall data.
+
+The thermal boundary condition is represented by one connected scalar
+geometric trace. Cell-centred thermal values are never overwritten to
+enforce that trace.
+
+Zeros stored at constrained wall-normal momentum locations are numerical
+placeholders only. They must not be interpreted as physical zero-normal-
+gradient conditions.
+"""
 
 import numpy as np
 
 
-def _as_float(a):
-    """Return an array as float64 without imposing periodic behavior."""
+# =====================================================================
+# Basic utilities
+# =====================================================================
+
+
+def _as_float_array(array):
+    """Return an array as floating-point NumPy data."""
 
     return np.asarray(
-        a,
-        dtype=np.float64,
+        array,
+        dtype=float,
     )
 
 
-def _derivative_uniform(
-    a,
-    h,
-    axis,
+def _validate_positive_spacing(
+    spacing,
+    name,
 ):
-    """Second-order derivative on a uniformly spaced bounded grid.
+    """Validate a positive finite grid spacing."""
 
-    Interior points use centered differences.
+    spacing = float(
+        spacing
+    )
 
-    The first and last points use second-order three-point
-    one-sided differences.
+    if not np.isfinite(
+        spacing
+    ):
+        raise ValueError(
+            f"{name} must be finite."
+        )
 
-    No opposite-wall values are used.
+    if spacing <= 0.0:
+        raise ValueError(
+            f"{name} must be positive."
+        )
+
+    return spacing
+
+
+def _validate_scalar_field(
+    field,
+    name="scalar field",
+):
+    """Validate a two-dimensional scalar-centred field."""
+
+    field = _as_float_array(
+        field
+    )
+
+    if field.ndim != 2:
+        raise ValueError(
+            f"{name} must be two-dimensional."
+        )
+
+    if (
+        field.shape[0] < 3
+        or field.shape[1] < 3
+    ):
+        raise ValueError(
+            f"{name} must contain at least 3 x 3 cells."
+        )
+
+    return field
+
+
+def _validate_connected_trace(
+    trace,
+):
+    """
+    Validate the single connected geometric thermal trace.
+
+    The frozen model design permits one scalar trace only. Separate
+    west/east/south/north traces are intentionally not supported.
     """
 
+    trace_array = np.asarray(
+        trace,
+        dtype=float,
+    )
 
-
-    a = _as_float(a)
-
-    h = float(h)
-
-    if h <= 0.0:
+    if trace_array.ndim != 0:
         raise ValueError(
-            "grid spacing must be positive"
+            "The connected thermal trace must be one scalar value."
         )
 
-    if a.shape[axis] < 3:
+    trace_value = float(
+        trace_array
+    )
+
+    if not np.isfinite(
+        trace_value
+    ):
         raise ValueError(
-            "at least three points are required "
-            "for a second-order bounded derivative"
+            "The connected thermal trace must be finite."
         )
 
-    out = np.empty_like(a)
+    return trace_value
 
-    sl = [slice(None)] * a.ndim
 
-    # -------------------------------------------------------------
-    # Interior centered derivative.
-    # -------------------------------------------------------------
+# =====================================================================
+# Generic bounded scalar derivatives
+# =====================================================================
 
-    sc = sl.copy()
-    sp = sl.copy()
-    sm = sl.copy()
 
-    sc[axis] = slice(1, -1)
-    sp[axis] = slice(2, None)
-    sm[axis] = slice(None, -2)
+def _bounded_derivative(
+    field,
+    spacing,
+    axis,
+):
+    """
+    Differentiate a uniformly spaced field without periodic wrapping.
 
-    out[tuple(sc)] = (
-        a[tuple(sp)]
-        - a[tuple(sm)]
+    Interior points use second-order centred differences.
+
+    The first and last points use second-order one-sided differences.
+
+    This operator is appropriate for generic scalar fields for which no
+    geometric boundary trace has been prescribed.
+    """
+
+    field = _as_float_array(
+        field
+    )
+
+    spacing = _validate_positive_spacing(
+        spacing,
+        "spacing",
+    )
+
+    if field.shape[axis] < 3:
+        raise ValueError(
+            "At least three points are required along the "
+            "differentiated axis."
+        )
+
+    derivative = np.empty_like(
+        field
+    )
+
+    slices = [
+        slice(None)
+    ] * field.ndim
+
+    centre = slices.copy()
+    plus = slices.copy()
+    minus = slices.copy()
+
+    centre[axis] = slice(
+        1,
+        -1,
+    )
+
+    plus[axis] = slice(
+        2,
+        None,
+    )
+
+    minus[axis] = slice(
+        None,
+        -2,
+    )
+
+    derivative[
+        tuple(
+            centre
+        )
+    ] = (
+        field[
+            tuple(
+                plus
+            )
+        ]
+        - field[
+            tuple(
+                minus
+            )
+        ]
     ) / (
-        2.0 * h
+        2.0
+        * spacing
     )
 
 
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
     # Lower boundary.
-    #
-    # f'(x0) =
-    #
-    #     (-3 f0 + 4 f1 - f2) / (2 h)
-    #
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
 
-    s0 = sl.copy()
-    s1 = sl.copy()
-    s2 = sl.copy()
+    lower_0 = slices.copy()
+    lower_1 = slices.copy()
+    lower_2 = slices.copy()
 
-    s0[axis] = 0
-    s1[axis] = 1
-    s2[axis] = 2
+    lower_0[axis] = 0
+    lower_1[axis] = 1
+    lower_2[axis] = 2
 
-    out[tuple(s0)] = (
-        -3.0 * a[tuple(s0)]
-        + 4.0 * a[tuple(s1)]
-        - a[tuple(s2)]
+    derivative[
+        tuple(
+            lower_0
+        )
+    ] = (
+        -3.0
+        * field[
+            tuple(
+                lower_0
+            )
+        ]
+        + 4.0
+        * field[
+            tuple(
+                lower_1
+            )
+        ]
+        - field[
+            tuple(
+                lower_2
+            )
+        ]
     ) / (
-        2.0 * h
+        2.0
+        * spacing
     )
 
-    # -------------------------------------------------------------
+
+    # -----------------------------------------------------------------
     # Upper boundary.
-    #
-    # f'(xN) =
-    #
-    #     (3 fN - 4 fN-1 + fN-2) / (2 h)
-    #
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
 
-    se = sl.copy()
-    se1 = sl.copy()
-    se2 = sl.copy()
+    upper_0 = slices.copy()
+    upper_1 = slices.copy()
+    upper_2 = slices.copy()
 
-    se[axis] = -1
-    se1[axis] = -2
-    se2[axis] = -3
+    upper_0[axis] = -1
+    upper_1[axis] = -2
+    upper_2[axis] = -3
 
-    out[tuple(se)] = (
-        3.0 * a[tuple(se)]
-        - 4.0 * a[tuple(se1)]
-        + a[tuple(se2)]
+    derivative[
+        tuple(
+            upper_0
+        )
+    ] = (
+        3.0
+        * field[
+            tuple(
+                upper_0
+            )
+        ]
+        - 4.0
+        * field[
+            tuple(
+                upper_1
+            )
+        ]
+        + field[
+            tuple(
+                upper_2
+            )
+        ]
     ) / (
-        2.0 * h
+        2.0
+        * spacing
     )
 
-    return out
+    return derivative
+
 
 def scalar_gradient(
-    a,
+    field,
     dx,
     dy,
 ):
-    """Gradient of a scalar-centred field on the bounded grid.
+    """
+    Return the bounded gradient of a generic scalar-centred field.
 
-    Interior derivatives are second-order centered.
+    No physical scalar boundary value is assumed.
 
-    The first and last scalar centres use second-order one-sided
-    derivatives.
-
-    This operator is appropriate for scalar fields for which no
-    geometric wall value has been prescribed explicitly.
+    Returns
+    -------
+    dfield_dx, dfield_dy
+        Arrays with the same shape as `field`.
     """
 
-    a = _as_float(a)
+    field = _validate_scalar_field(
+        field
+    )
 
-    if a.ndim != 2:
-        raise ValueError(
-            "scalar field must be two-dimensional"
-        )
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
 
-    ax = _derivative_uniform(
-        a,
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    dfield_dx = _bounded_derivative(
+        field,
         dx,
         axis=0,
     )
 
-    ay = _derivative_uniform(
-        a,
+    dfield_dy = _bounded_derivative(
+        field,
         dy,
         axis=1,
     )
 
-    return ax, ay
-
-
-def _trace_vector(
-    trace,
-    n,
-    name,
-):
-    """Convert a scalar or one-dimensional wall trace to an array."""
-
-    t = np.asarray(
-        trace,
-        dtype=np.float64,
-    )
-
-    if t.ndim == 0:
-        return np.full(
-            n,
-            float(t),
-            dtype=np.float64,
-        )
-
-    if t.shape != (n,):
-        raise ValueError(
-            f"{name} trace must be scalar "
-            f"or have shape {(n,)}"
-        )
-
-    return t
-
-
-def _unpack_trace(
-    trace,
-    nx,
-    ny,
-):
-    """Return west, east, south and north boundary traces."""
-
-    if isinstance(
-        trace,
-        dict,
-    ):
-
-        west = _trace_vector(
-            trace["west"],
-            ny,
-            "west",
-        )
-
-        east = _trace_vector(
-            trace["east"],
-            ny,
-            "east",
-        )
-
-        south = _trace_vector(
-            trace["south"],
-            nx,
-            "south",
-        )
-
-        north = _trace_vector(
-            trace["north"],
-            nx,
-            "north",
-        )
-
-    elif (
-        isinstance(
-            trace,
-            (tuple, list),
-        )
-        and len(trace) == 4
-    ):
-
-        west = _trace_vector(
-            trace[0],
-            ny,
-            "west",
-        )
-
-        east = _trace_vector(
-            trace[1],
-            ny,
-            "east",
-        )
-
-        south = _trace_vector(
-            trace[2],
-            nx,
-            "south",
-        )
-
-        north = _trace_vector(
-            trace[3],
-            nx,
-            "north",
-        )
-
-    else:
-
-        # One connected constant boundary trace.
-        west = _trace_vector(
-            trace,
-            ny,
-            "west",
-        )
-
-        east = _trace_vector(
-            trace,
-            ny,
-            "east",
-        )
-
-        south = _trace_vector(
-            trace,
-            nx,
-            "south",
-        )
-
-        north = _trace_vector(
-            trace,
-            nx,
-            "north",
-        )
-
     return (
-        west,
-        east,
-        south,
-        north,
+        dfield_dx,
+        dfield_dy,
     )
+
+
+# =====================================================================
+# Fixed-trace thermal derivatives
+# =====================================================================
+
 
 def scalar_gradient_with_trace(
-    a,
+    field,
     dx,
     dy,
     trace,
 ):
-    """Gradient using a prescribed scalar value on the geometric walls.
+    """
+    Return the gradient of a scalar with one fixed geometric wall trace.
 
-    This operator is used for the thermal variable when the fixed
-    connected boundary trace is known.
+    The scalar values are stored at cell centres half a grid cell inside
+    the physical walls.
+
+    Interior derivatives use second-order centred differences.
+
+    At the first and last scalar centres, the derivative uses the
+    geometric boundary trace.
 
     For example, at the first west-adjacent scalar centre,
 
-        x = dx / 2,
+        df/dx =
+            (-4/3 * C + f[0] + 1/3 * f[1]) / dx
 
-    the normal derivative is
+    where C is the geometric wall value.
 
-        da/dx =
-            (
-                -4 trace / 3
-                + a[0]
-                + a[1] / 3
-            ) / dx.
+    This closure permits a nonzero normal derivative.
 
-    This is second-order accurate at x=dx/2 using the geometric wall
-    value at x=0.
-
-    Reflected formulas are used at the east, south and north walls.
-
-    Tangential derivatives remain bounded-grid derivatives and do not
-    use opposite-wall data.
+    It therefore does NOT impose a Neumann condition.
     """
 
-    a = _as_float(a)
-
-    if a.ndim != 2:
-        raise ValueError(
-            "scalar field must be two-dimensional"
-        )
-
-    if min(a.shape) < 3:
-        raise ValueError(
-            "at least 3 x 3 scalar cells are required"
-        )
-
-    nx, ny = a.shape
-
-    (
-        west,
-        east,
-        south,
-        north,
-    ) = _unpack_trace(
-        trace,
-        nx,
-        ny,
+    field = _validate_scalar_field(
+        field
     )
 
-    ax, ay = scalar_gradient(
-        a,
+    dx = _validate_positive_spacing(
         dx,
-        dy,
+        "dx",
     )
 
-    # -------------------------------------------------------------
-    # West-adjacent scalar centres.
-    # -------------------------------------------------------------
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
 
-    ax[0, :] = (
-        -4.0 * west / 3.0
-        + a[0, :]
-        + a[1, :] / 3.0
+    trace = _validate_connected_trace(
+        trace
+    )
+
+    dfield_dx, dfield_dy = (
+        scalar_gradient(
+            field,
+            dx,
+            dy,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # West wall.
+    # -----------------------------------------------------------------
+
+    dfield_dx[
+        0,
+        :,
+    ] = (
+        -4.0
+        * trace
+        / 3.0
+        + field[
+            0,
+            :,
+        ]
+        + field[
+            1,
+            :,
+        ]
+        / 3.0
     ) / dx
 
-    # -------------------------------------------------------------
-    # East-adjacent scalar centres.
-    # -------------------------------------------------------------
 
-    ax[-1, :] = (
-        4.0 * east / 3.0
-        - a[-1, :]
-        - a[-2, :] / 3.0
+    # -----------------------------------------------------------------
+    # East wall.
+    # -----------------------------------------------------------------
+
+    dfield_dx[
+        -1,
+        :,
+    ] = (
+        4.0
+        * trace
+        / 3.0
+        - field[
+            -1,
+            :,
+        ]
+        - field[
+            -2,
+            :,
+        ]
+        / 3.0
     ) / dx
 
-    # -------------------------------------------------------------
-    # South-adjacent scalar centres.
-    # -------------------------------------------------------------
 
-    ay[:, 0] = (
-        -4.0 * south / 3.0
-        + a[:, 0]
-        + a[:, 1] / 3.0
+    # -----------------------------------------------------------------
+    # South wall.
+    # -----------------------------------------------------------------
+
+    dfield_dy[
+        :,
+        0,
+    ] = (
+        -4.0
+        * trace
+        / 3.0
+        + field[
+            :,
+            0,
+        ]
+        + field[
+            :,
+            1,
+        ]
+        / 3.0
     ) / dy
 
-    # -------------------------------------------------------------
-    # North-adjacent scalar centres.
-    # -------------------------------------------------------------
 
-    ay[:, -1] = (
-        4.0 * north / 3.0
-        - a[:, -1]
-        - a[:, -2] / 3.0
+    # -----------------------------------------------------------------
+    # North wall.
+    # -----------------------------------------------------------------
+
+    dfield_dy[
+        :,
+        -1,
+    ] = (
+        4.0
+        * trace
+        / 3.0
+        - field[
+            :,
+            -1,
+        ]
+        - field[
+            :,
+            -2,
+        ]
+        / 3.0
     ) / dy
 
-    return ax, ay
+    return (
+        dfield_dx,
+        dfield_dy,
+    )
+
+
+# =====================================================================
+# Scalar-to-face interpolation
+# =====================================================================
+
 
 def scalar_to_u(
-    a,
-    boundary_trace=None,
+    field,
+    trace=None,
 ):
-    """Interpolate a scalar-centred field to u faces.
+    """
+    Interpolate a scalar-centred field to u faces.
 
-    Interior u faces use arithmetic averaging.
+    Interior faces use arithmetic averages.
 
-    If boundary_trace is supplied, its west/east values are used
-    directly on the physical wall faces.
+    If `trace` is supplied, the west/east geometric wall-face values are
+    set to that trace.
 
-    Otherwise the scalar is linearly extrapolated to the wall.
+    If `trace` is omitted, the outer entries are filled from the nearest
+    scalar centre. For dynamically constrained wall-normal momentum
+    equations these outer entries are normally unused.
     """
 
-    a = _as_float(a)
+    field = _validate_scalar_field(
+        field
+    )
 
-    nx, ny = a.shape
+    nx, ny = field.shape
 
-    out = np.empty(
+    result = np.empty(
         (
             nx + 1,
             ny,
         ),
-        dtype=np.float64,
+        dtype=float,
     )
 
-    # Interior vertical faces.
-    out[1:nx, :] = (
+    result[
+        1:nx,
+        :,
+    ] = (
         0.5
         * (
-            a[:-1, :]
-            + a[1:, :]
+            field[
+                :-1,
+                :,
+            ]
+            + field[
+                1:,
+                :,
+            ]
         )
     )
 
-    if boundary_trace is None:
+    if trace is None:
 
-        # Second-order point-value extrapolation to the walls.
-        out[0, :] = (
-            1.5 * a[0, :]
-            - 0.5 * a[1, :]
-        )
+        result[
+            0,
+            :,
+        ] = field[
+            0,
+            :,
+        ]
 
-        out[-1, :] = (
-            1.5 * a[-1, :]
-            - 0.5 * a[-2, :]
-        )
+        result[
+            -1,
+            :,
+        ] = field[
+            -1,
+            :,
+        ]
 
     else:
 
-        (
-            west,
-            east,
-            _,
-            _,
-        ) = _unpack_trace(
-            boundary_trace,
-            nx,
-            ny,
+        trace = _validate_connected_trace(
+            trace
         )
 
-        out[0, :] = west
-        out[-1, :] = east
+        result[
+            0,
+            :,
+        ] = trace
 
-    return out
+        result[
+            -1,
+            :,
+        ] = trace
+
+    return result
+
 
 def scalar_to_v(
-    a,
-    boundary_trace=None,
+    field,
+    trace=None,
 ):
-    """Interpolate a scalar-centred field to v faces.
+    """
+    Interpolate a scalar-centred field to v faces.
 
-    Interior v faces use arithmetic averaging.
+    Interior faces use arithmetic averages.
 
-    If boundary_trace is supplied, its south/north values are used
-    directly on the physical wall faces.
-
-    Otherwise the scalar is linearly extrapolated to the wall.
+    If `trace` is supplied, the south/north geometric wall-face values
+    are set to that trace.
     """
 
-    a = _as_float(a)
+    field = _validate_scalar_field(
+        field
+    )
 
-    nx, ny = a.shape
+    nx, ny = field.shape
 
-    out = np.empty(
+    result = np.empty(
         (
             nx,
             ny + 1,
         ),
-        dtype=np.float64,
+        dtype=float,
     )
 
-
-    # Interior horizontal faces.
-    out[:, 1:ny] = (
+    result[
+        :,
+        1:ny,
+    ] = (
         0.5
         * (
-            a[:, :-1]
-            + a[:, 1:]
+            field[
+                :,
+                :-1,
+            ]
+            + field[
+                :,
+                1:,
+            ]
         )
     )
 
-    if boundary_trace is None:
+    if trace is None:
 
-        out[:, 0] = (
-            1.5 * a[:, 0]
-            - 0.5 * a[:, 1]
-        )
+        result[
+            :,
+            0,
+        ] = field[
+            :,
+            0,
+        ]
 
-        out[:, -1] = (
-            1.5 * a[:, -1]
-            - 0.5 * a[:, -2]
-        )
-
+        result[
+            :,
+            -1,
+        ] = field[
+            :,
+            -1,
+        ]
 
     else:
 
-        (
-            _,
-            _,
-            south,
-            north,
-        ) = _unpack_trace(
-            boundary_trace,
-            nx,
-            ny,
+        trace = _validate_connected_trace(
+            trace
         )
 
-        out[:, 0] = south
-        out[:, -1] = north
+        result[
+            :,
+            0,
+        ] = trace
 
-    return out
+        result[
+            :,
+            -1,
+        ] = trace
 
-def scalar_normal_gradient_to_u(
-    a,
-    dx,
-):
-    """Normal scalar derivative at u faces.
+    return result
 
-    Interior vertical faces use the difference between the two
-    neighbouring scalar centres.
 
-    The physical west/east wall entries are set to zero because the
-    corresponding normal velocity tendencies are constrained exactly
-    by impermeability and are not evolved dynamically.
-    """
+# =====================================================================
+# Face-to-centre interpolation
+# =====================================================================
 
-    a = _as_float(a)
 
-    nx, ny = a.shape
-
-    out = np.zeros(
-        (
-            nx + 1,
-            ny,
-        ),
-        dtype=np.float64,
-    )
-
-    out[1:nx, :] = (
-        a[1:, :]
-        - a[:-1, :]
-    ) / dx
-
-    return out
-def scalar_normal_gradient_to_v(
-    a,
-    dy,
-):
-    """Normal scalar derivative at v faces.
-
-    Interior horizontal faces use the difference between neighbouring
-    scalar centres.
-
-    Physical south/north wall entries are zero because the normal
-    velocity tendencies are constrained by impermeability.
-    """
-
-    a = _as_float(a)
-
-    nx, ny = a.shape
-
-    out = np.zeros(
-        (
-            nx,
-            ny + 1,
-        ),
-        dtype=np.float64,
-    )
-
-    out[:, 1:ny] = (
-        a[:, 1:]
-        - a[:, :-1]
-    ) / dy
-
-    return out
 def u_to_center(
     u,
 ):
-    """Average u from vertical faces to scalar centres."""
+    """Interpolate bounded u-face velocity to scalar centres."""
 
-    u = _as_float(u)
+    u = _as_float_array(
+        u
+    )
+
+    if u.ndim != 2:
+        raise ValueError(
+            "u must be two-dimensional."
+        )
 
     return (
         0.5
         * (
-            u[:-1, :]
-            + u[1:, :]
+            u[
+                :-1,
+                :,
+            ]
+            + u[
+                1:,
+                :,
+            ]
         )
     )
 
@@ -621,191 +715,297 @@ def u_to_center(
 def v_to_center(
     v,
 ):
-    """Average v from horizontal faces to scalar centres."""
+    """Interpolate bounded v-face velocity to scalar centres."""
 
-    v = _as_float(v)
+    v = _as_float_array(
+        v
+    )
+
+    if v.ndim != 2:
+        raise ValueError(
+            "v must be two-dimensional."
+        )
 
     return (
         0.5
         * (
-            v[:, :-1]
-            + v[:, 1:]
+            v[
+                :,
+                :-1,
+            ]
+            + v[
+                :,
+                1:,
+            ]
         )
     )
+
+
+# =====================================================================
+# Cross-velocity interpolation
+# =====================================================================
+
 
 def v_to_u(
     v,
 ):
-    """Interpolate v to u locations.
+    """
+    Interpolate v to dynamically active u faces.
 
-    Interior u faces use the four surrounding v values.
+    Active u faces use the ordinary four-point bilinear C-grid average.
 
-    At west/east walls, v is linearly extrapolated from the nearest
-    two x-centred columns before averaging in y.
-
-    This does not impose a no-slip tangential-velocity condition.
+    The west/east wall-normal u faces are constrained degrees of freedom,
+    so their cross-velocity entries are unused numerical placeholders
+    and are set to zero.
     """
 
-    v = _as_float(v)
+    v = _as_float_array(
+        v
+    )
 
-    nx, nyp1 = v.shape
-
-    ny = nyp1 - 1
-
-    if nx < 2:
+    if v.ndim != 2:
         raise ValueError(
-            "at least two x-centred v columns are required"
+            "v must be two-dimensional."
         )
 
-    out = np.empty(
+    nx = v.shape[0]
+    ny = v.shape[1] - 1
+
+    if ny < 1:
+        raise ValueError(
+            "Invalid v-grid shape."
+        )
+
+    result = np.zeros(
         (
             nx + 1,
             ny,
         ),
-        dtype=np.float64,
+        dtype=float,
     )
 
-    # Interior u faces.
-    out[1:nx, :] = (
+    result[
+        1:nx,
+        :,
+    ] = (
         0.25
         * (
-            v[:-1, :-1]
-            + v[:-1, 1:]
-            + v[1:, :-1]
-            + v[1:, 1:]
+            v[
+                :-1,
+                :-1,
+            ]
+            + v[
+                :-1,
+                1:,
+            ]
+            + v[
+                1:,
+                :-1,
+            ]
+            + v[
+                1:,
+                1:,
+            ]
         )
     )
 
-    # Extrapolate v to the west/east geometric walls.
-    west_v = (
-        1.5 * v[0, :]
-        - 0.5 * v[1, :]
-    )
+    return result
 
-    east_v = (
-        1.5 * v[-1, :]
-        - 0.5 * v[-2, :]
-    )
 
-    out[0, :] = (
-        0.5
-        * (
-            west_v[:-1]
-            + west_v[1:]
-        )
-    )
-
-    out[-1, :] = (
-        0.5
-        * (
-            east_v[:-1]
-            + east_v[1:]
-        )
-    )
-
-    return out
 def u_to_v(
     u,
 ):
-    """Interpolate u to v locations.
+    """
+    Interpolate u to dynamically active v faces.
 
-    Interior v faces use the four surrounding u values.
+    Active v faces use the ordinary four-point bilinear C-grid average.
 
-    At south/north walls, u is linearly extrapolated from the nearest
-    two y-centred rows before averaging in x.
-
-    This does not impose a no-slip tangential-velocity condition.
+    The south/north wall-normal v faces are constrained degrees of
+    freedom, so their cross-velocity entries are unused numerical
+    placeholders and are set to zero.
     """
 
-    u = _as_float(u)
+    u = _as_float_array(
+        u
+    )
 
-    nxp1, ny = u.shape
-
-    nx = nxp1 - 1
-
-    if ny < 2:
+    if u.ndim != 2:
         raise ValueError(
-            "at least two y-centred u rows are required"
+            "u must be two-dimensional."
         )
 
-    out = np.empty(
+    nx = u.shape[0] - 1
+    ny = u.shape[1]
+
+    if nx < 1:
+        raise ValueError(
+            "Invalid u-grid shape."
+        )
+
+    result = np.zeros(
         (
             nx,
             ny + 1,
         ),
-        dtype=np.float64,
+        dtype=float,
     )
 
-    # Interior v faces.
-    out[:, 1:ny] = (
+    result[
+        :,
+        1:ny,
+    ] = (
         0.25
         * (
-            u[:-1, :-1]
-            + u[1:, :-1]
-            + u[:-1, 1:]
-            + u[1:, 1:]
+            u[
+                :-1,
+                :-1,
+            ]
+            + u[
+                1:,
+                :-1,
+            ]
+            + u[
+                :-1,
+                1:,
+            ]
+            + u[
+                1:,
+                1:,
+            ]
         )
     )
 
-    # Extrapolate u to the south/north geometric walls.
-    south_u = (
-        1.5 * u[:, 0]
-        - 0.5 * u[:, 1]
-    )
+    return result
 
-    north_u = (
-        1.5 * u[:, -1]
-        - 0.5 * u[:, -2]
-    )
 
-    out[:, 0] = (
-        0.5
-        * (
-            south_u[:-1]
-            + south_u[1:]
-        )
-    )
+# =====================================================================
+# Velocity derivatives at native momentum locations
+# =====================================================================
 
-    out[:, -1] = (
-        0.5
-        * (
-            north_u[:-1]
-            + north_u[1:]
-        )
-    )
 
-    return out
 def ddx_u(
     u,
     dx,
 ):
-    """x derivative of u at u locations."""
+    """
+    Return du/dx at u faces.
 
-    return _derivative_uniform(
-        u,
-        dx,
-        axis=0,
+    Active u faces use centred face-to-face differences.
+
+    The exact wall values u=0 may therefore enter the stencil adjacent
+    to west/east walls.
+
+    The constrained wall-normal entries themselves are unused and are
+    stored as zero.
+    """
+
+    u = _as_float_array(
+        u
     )
+
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
+
+    if u.ndim != 2:
+        raise ValueError(
+            "u must be two-dimensional."
+        )
+
+    if u.shape[0] < 3:
+        raise ValueError(
+            "u requires at least three x faces."
+        )
+
+    result = np.zeros_like(
+        u
+    )
+
+    result[
+        1:-1,
+        :,
+    ] = (
+        u[
+            2:,
+            :,
+        ]
+        - u[
+            :-2,
+            :,
+        ]
+    ) / (
+        2.0
+        * dx
+    )
+
+    return result
 
 
 def ddy_u(
     u,
     dy,
 ):
-    """y derivative of u at u locations."""
+    """
+    Return du/dy at u faces.
 
-    return _derivative_uniform(
+    Interior rows use centred differences.
+
+    The first and last y rows use second-order one-sided differences.
+
+    No tangential no-slip condition is imposed.
+    """
+
+    u = _as_float_array(
+        u
+    )
+
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    if u.ndim != 2:
+        raise ValueError(
+            "u must be two-dimensional."
+        )
+
+    return _bounded_derivative(
         u,
         dy,
         axis=1,
     )
+
+
 def ddx_v(
     v,
     dx,
 ):
-    """x derivative of v at v locations."""
+    """
+    Return dv/dx at v faces.
 
-    return _derivative_uniform(
+    Interior columns use centred differences.
+
+    The first and last x columns use second-order one-sided differences.
+
+    No tangential no-slip condition is imposed.
+    """
+
+    v = _as_float_array(
+        v
+    )
+
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
+
+    if v.ndim != 2:
+        raise ValueError(
+            "v must be two-dimensional."
+        )
+
+    return _bounded_derivative(
         v,
         dx,
         axis=0,
@@ -816,13 +1016,257 @@ def ddy_v(
     v,
     dy,
 ):
-    """y derivative of v at v locations."""
+    """
+    Return dv/dy at v faces.
 
-    return _derivative_uniform(
-        v,
-        dy,
-        axis=1,
+    Active v faces use centred face-to-face differences.
+
+    The exact wall values v=0 may enter the stencil adjacent to the
+    south/north walls.
+
+    The constrained wall-normal entries themselves are unused and are
+    stored as zero.
+    """
+
+    v = _as_float_array(
+        v
     )
+
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    if v.ndim != 2:
+        raise ValueError(
+            "v must be two-dimensional."
+        )
+
+    if v.shape[1] < 3:
+        raise ValueError(
+            "v requires at least three y faces."
+        )
+
+    result = np.zeros_like(
+        v
+    )
+
+    result[
+        :,
+        1:-1,
+    ] = (
+        v[
+            :,
+            2:,
+        ]
+        - v[
+            :,
+            :-2,
+        ]
+    ) / (
+        2.0
+        * dy
+    )
+
+    return result
+
+
+# =====================================================================
+# Scalar normal gradients at active momentum faces
+# =====================================================================
+
+
+def scalar_normal_gradient_to_u(
+    field,
+    dx,
+):
+    """
+    Return the x-gradient of a scalar at u faces.
+
+    Interior u faces use adjacent scalar-centre differences.
+
+    The west/east wall entries are zero numerical placeholders because
+    those wall-normal momentum degrees of freedom are constrained.
+
+    These zeros do NOT mean that the physical wall-normal scalar
+    gradient is zero.
+    """
+
+    field = _validate_scalar_field(
+        field
+    )
+
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
+
+    nx, ny = field.shape
+
+    result = np.zeros(
+        (
+            nx + 1,
+            ny,
+        ),
+        dtype=float,
+    )
+
+    result[
+        1:nx,
+        :,
+    ] = (
+        field[
+            1:,
+            :,
+        ]
+        - field[
+            :-1,
+            :,
+        ]
+    ) / dx
+
+    return result
+
+
+def scalar_normal_gradient_to_v(
+    field,
+    dy,
+):
+    """
+    Return the y-gradient of a scalar at v faces.
+
+    Interior v faces use adjacent scalar-centre differences.
+
+    The south/north wall entries are zero numerical placeholders because
+    those wall-normal momentum degrees of freedom are constrained.
+
+    These zeros do NOT mean that the physical wall-normal scalar
+    gradient is zero.
+    """
+
+    field = _validate_scalar_field(
+        field
+    )
+
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    nx, ny = field.shape
+
+    result = np.zeros(
+        (
+            nx,
+            ny + 1,
+        ),
+        dtype=float,
+    )
+
+    result[
+        :,
+        1:ny,
+    ] = (
+        field[
+            :,
+            1:,
+        ]
+        - field[
+            :,
+            :-1,
+        ]
+    ) / dy
+
+    return result
+
+
+# =====================================================================
+# Exact impermeability
+# =====================================================================
+
+
+def enforce_impermeability(
+    u,
+    v,
+    copy=True,
+):
+    """
+    Enforce exact wall-normal velocity constraints.
+
+    West/east:
+        u = 0
+
+    South/north:
+        v = 0
+
+    Tangential velocity is not modified.
+    """
+
+    if copy:
+
+        u_out = _as_float_array(
+            u
+        ).copy()
+
+        v_out = _as_float_array(
+            v
+        ).copy()
+
+    else:
+
+        u_out = u
+        v_out = v
+
+    if (
+        np.ndim(
+            u_out
+        )
+        != 2
+    ):
+        raise ValueError(
+            "u must be two-dimensional."
+        )
+
+    if (
+        np.ndim(
+            v_out
+        )
+        != 2
+    ):
+        raise ValueError(
+            "v must be two-dimensional."
+        )
+
+    u_out[
+        0,
+        :,
+    ] = 0.0
+
+    u_out[
+        -1,
+        :,
+    ] = 0.0
+
+    v_out[
+        :,
+        0,
+    ] = 0.0
+
+    v_out[
+        :,
+        -1,
+    ] = 0.0
+
+    return (
+        u_out,
+        v_out,
+    )
+
+
+# =====================================================================
+# Conservative flux divergence
+# =====================================================================
+
 
 def flux_divergence(
     flux_x,
@@ -830,35 +1274,58 @@ def flux_divergence(
     dx,
     dy,
 ):
-    """Conservative face-flux divergence at scalar centres.
+    """
+    Return the conservative divergence of shared C-grid face fluxes.
 
-    flux_x has shape
+    Parameters
+    ----------
+    flux_x
+        Shape (nx + 1, ny).
 
-        (nx+1, ny)
+    flux_y
+        Shape (nx, ny + 1).
 
-    and flux_y has shape
+    Returns
+    -------
+    divergence
+        Shape (nx, ny).
 
-        (nx, ny+1).
-
-    With zero normal wall fluxes, the domain sum telescopes exactly
-    to zero up to floating-point roundoff.
+    If the physical wall fluxes are exactly zero, the domain sum of this
+    divergence telescopes to roundoff.
     """
 
-    flux_x = _as_float(
+    flux_x = _as_float_array(
         flux_x
     )
 
-    flux_y = _as_float(
+    flux_y = _as_float_array(
         flux_y
     )
+
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
+
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    if (
+        flux_x.ndim != 2
+        or flux_y.ndim != 2
+    ):
+        raise ValueError(
+            "Flux arrays must be two-dimensional."
+        )
 
     if (
         flux_x.shape[0]
         != flux_y.shape[0] + 1
     ):
         raise ValueError(
-            "incompatible x dimensions "
-            "for C-grid fluxes"
+            "flux_x and flux_y have incompatible x dimensions."
         )
 
     if (
@@ -866,119 +1333,156 @@ def flux_divergence(
         != flux_x.shape[1] + 1
     ):
         raise ValueError(
-            "incompatible y dimensions "
-            "for C-grid fluxes"
+            "flux_x and flux_y have incompatible y dimensions."
         )
 
-    return (
+    divergence = (
         (
-            flux_x[1:, :]
-            - flux_x[:-1, :]
+            flux_x[
+                1:,
+                :,
+            ]
+            - flux_x[
+                :-1,
+                :,
+            ]
         )
         / dx
         + (
-            flux_y[:, 1:]
-            - flux_y[:, :-1]
+            flux_y[
+                :,
+                1:,
+            ]
+            - flux_y[
+                :,
+                :-1,
+            ]
         )
         / dy
     )
-def enforce_impermeability(
-    u,
-    v,
-    copy=True,
-):
-    """Enforce the solid-wall normal-velocity condition.
 
-    West/east walls:
+    return divergence
 
-        u = 0
 
-    South/north walls:
+# =====================================================================
+# Boundary half-cell derivative helper
+# =====================================================================
 
-        v = 0
 
-    Tangential velocity components are not modified.
-    """
-
-    if copy:
-
-        uu = _as_float(
-            u
-        ).copy()
-
-        vv = _as_float(
-            v
-        ).copy()
-
-    else:
-
-        uu = u
-        vv = v
-
-    uu[0, :] = 0.0
-    uu[-1, :] = 0.0
-
-    vv[:, 0] = 0.0
-    vv[:, -1] = 0.0
-
-    return uu, vv
-def _half_offset_wall_derivative(
-    a,
-    h,
+def _half_cell_boundary_derivatives(
+    field,
+    spacing,
     axis,
 ):
-    """Derivative on geometric walls from half-cell-offset samples.
+    """
+    Return second-order derivatives at the two geometric boundaries.
 
-    For samples at
+    The input values lie half a grid spacing inside the boundary.
+
+    For points at
 
         h/2, 3h/2, 5h/2,
 
-    the lower-wall derivative is
+    the derivative at the geometric boundary is
 
         (-2 f0 + 3 f1 - f2) / h.
 
-    The reflected formula is used at the upper wall.
+    The reflected formula is used at the opposite boundary.
     """
 
-    a = _as_float(a)
+    field = _as_float_array(
+        field
+    )
 
-    if a.shape[axis] < 3:
+    spacing = _validate_positive_spacing(
+        spacing,
+        "spacing",
+    )
+
+    if field.shape[axis] < 3:
         raise ValueError(
-            "three half-offset samples "
-            "are required"
+            "At least three same-side interior values are required."
         )
 
-    sl = [slice(None)] * a.ndim
+    slices = [
+        slice(None)
+    ] * field.ndim
 
-    s0 = sl.copy()
-    s1 = sl.copy()
-    s2 = sl.copy()
 
-    s0[axis] = 0
-    s1[axis] = 1
-    s2[axis] = 2
+    # -----------------------------------------------------------------
+    # Lower boundary.
+    # -----------------------------------------------------------------
 
-    se = sl.copy()
-    se1 = sl.copy()
-    se2 = sl.copy()
+    lower_0 = slices.copy()
+    lower_1 = slices.copy()
+    lower_2 = slices.copy()
 
-    se[axis] = -1
-    se1[axis] = -2
-    se2[axis] = -3
+    lower_0[axis] = 0
+    lower_1[axis] = 1
+    lower_2[axis] = 2
 
     lower = (
-        -2.0 * a[tuple(s0)]
-        + 3.0 * a[tuple(s1)]
-        - a[tuple(s2)]
-    ) / h
+        -2.0
+        * field[
+            tuple(
+                lower_0
+            )
+        ]
+        + 3.0
+        * field[
+            tuple(
+                lower_1
+            )
+        ]
+        - field[
+            tuple(
+                lower_2
+            )
+        ]
+    ) / spacing
+
+
+    # -----------------------------------------------------------------
+    # Upper boundary.
+    # -----------------------------------------------------------------
+
+    upper_0 = slices.copy()
+    upper_1 = slices.copy()
+    upper_2 = slices.copy()
+
+    upper_0[axis] = -1
+    upper_1[axis] = -2
+    upper_2[axis] = -3
 
     upper = (
-        2.0 * a[tuple(se)]
-        - 3.0 * a[tuple(se1)]
-        + a[tuple(se2)]
-    ) / h
+        2.0
+        * field[
+            tuple(
+                upper_0
+            )
+        ]
+        - 3.0
+        * field[
+            tuple(
+                upper_1
+            )
+        ]
+        + field[
+            tuple(
+                upper_2
+            )
+        ]
+    ) / spacing
 
-    return lower, upper
+    return (
+        lower,
+        upper,
+    )
+
+
+# =====================================================================
+# Native corner vorticity
+# =====================================================================
 
 
 def relative_vorticity_corner(
@@ -987,26 +1491,46 @@ def relative_vorticity_corner(
     dx,
     dy,
 ):
-    """C-grid relative vorticity at all geometric corners.
+    """
+    Compute native C-grid relative vorticity at geometric corners.
 
-    The relative vorticity is
+    The definition is
 
-        zeta = v_x - u_y.
+        zeta = dv/dx - du/dy.
 
-    Interior corner derivatives use adjacent staggered velocity
-    values.
+    Interior corners use the natural staggered centred curl.
 
-    Wall-corner derivatives use second-order half-offset boundary
-    formulas.
+    Physical boundary corners use second-order one-sided half-cell
+    formulas based exclusively on same-side interior data.
+
+    No periodic wrapping or opposite-wall data is used.
     """
 
-    u = _as_float(
+    u = _as_float_array(
         u
     )
 
-    v = _as_float(
+    v = _as_float_array(
         v
     )
+
+    dx = _validate_positive_spacing(
+        dx,
+        "dx",
+    )
+
+    dy = _validate_positive_spacing(
+        dy,
+        "dy",
+    )
+
+    if (
+        u.ndim != 2
+        or v.ndim != 2
+    ):
+        raise ValueError(
+            "u and v must be two-dimensional."
+        )
 
     nx = (
         u.shape[0]
@@ -1018,104 +1542,178 @@ def relative_vorticity_corner(
         - 1
     )
 
-    if (
-        u.shape
-        != (
-            nx + 1,
-            ny,
-        )
+    if u.shape != (
+        nx + 1,
+        ny,
     ):
         raise ValueError(
-            "invalid bounded C-grid u shape"
+            "Invalid u-grid shape."
+        )
+
+    if v.shape != (
+        nx,
+        ny + 1,
+    ):
+        raise ValueError(
+            "Invalid v-grid shape."
         )
 
     if (
-        v.shape
-        != (
-            nx,
-            ny + 1,
-        )
+        nx < 3
+        or ny < 3
     ):
         raise ValueError(
-            "invalid bounded C-grid v shape"
+            "At least 3 x 3 scalar cells are required."
         )
 
-    dvdx = np.empty(
+
+    # -----------------------------------------------------------------
+    # dv/dx at geometric corners.
+    # -----------------------------------------------------------------
+
+    dv_dx = np.empty(
         (
             nx + 1,
             ny + 1,
         ),
-        dtype=np.float64,
+        dtype=float,
     )
 
-    dudy = np.empty_like(
-        dvdx
-    )
-
-    # -------------------------------------------------------------
-    # v_x at corners.
-    # -------------------------------------------------------------
-
-    dvdx[1:nx, :] = (
-        v[1:, :]
-        - v[:-1, :]
+    dv_dx[
+        1:nx,
+        :,
+    ] = (
+        v[
+            1:,
+            :,
+        ]
+        - v[
+            :-1,
+            :,
+        ]
     ) / dx
 
     (
-        dvdx[0, :],
-        dvdx[-1, :],
-    ) = _half_offset_wall_derivative(
-        v,
-        dx,
-        axis=0,
-    )
-
-    # -------------------------------------------------------------
-    # u_y at corners.
-    # -------------------------------------------------------------
-
-    dudy[:, 1:ny] = (
-        u[:, 1:]
-        - u[:, :-1]
-    ) / dy
-
-    (
-        dudy[:, 0],
-        dudy[:, -1],
-    ) = _half_offset_wall_derivative(
-        u,
-        dy,
-        axis=1,
-    )
-
-    return (
-        dvdx
-        - dudy
-    )
-
-
-def corner_to_center(
-    corner,
-):
-    """Average the four surrounding corners to scalar centres."""
-
-    corner = _as_float(
-        corner
-    )
-
-    return (
-        0.25
-        * (
-            corner[:-1, :-1]
-            + corner[1:, :-1]
-            + corner[:-1, 1:]
-            + corner[1:, 1:]
+        dv_dx[
+            0,
+            :,
+        ],
+        dv_dx[
+            -1,
+            :,
+        ],
+    ) = (
+        _half_cell_boundary_derivatives(
+            v,
+            dx,
+            axis=0,
         )
     )
 
 
-# Backward-compatible name used by the periodic diagnostic design.
-corner_to_scalar = corner_to_center
+    # -----------------------------------------------------------------
+    # du/dy at geometric corners.
+    # -----------------------------------------------------------------
+
+    du_dy = np.empty(
+        (
+            nx + 1,
+            ny + 1,
+        ),
+        dtype=float,
+    )
+
+    du_dy[
+        :,
+        1:ny,
+    ] = (
+        u[
+            :,
+            1:,
+        ]
+        - u[
+            :,
+            :-1,
+        ]
+    ) / dy
+
+    (
+        du_dy[
+            :,
+            0,
+        ],
+        du_dy[
+            :,
+            -1,
+        ],
+    ) = (
+        _half_cell_boundary_derivatives(
+            u,
+            dy,
+            axis=1,
+        )
+    )
+
+    return (
+        dv_dx
+        - du_dy
+    )
+
+
+def corner_to_center(
+    corner_field,
+):
+    """
+    Average a geometric-corner field to scalar centres.
+
+    Each scalar-centred value is the arithmetic average of its four
+    surrounding corner values.
+    """
+
+    corner_field = _as_float_array(
+        corner_field
+    )
+
+    if corner_field.ndim != 2:
+        raise ValueError(
+            "corner_field must be two-dimensional."
+        )
+
+    if (
+        corner_field.shape[0] < 2
+        or corner_field.shape[1] < 2
+    ):
+        raise ValueError(
+            "corner_field is too small."
+        )
+
+    return (
+        0.25
+        * (
+            corner_field[
+                :-1,
+                :-1,
+            ]
+            + corner_field[
+                1:,
+                :-1,
+            ]
+            + corner_field[
+                :-1,
+                1:,
+            ]
+            + corner_field[
+                1:,
+                1:,
+            ]
+        )
+    )
+
+
+# Compatibility alias.
+corner_to_scalar = (
+    corner_to_center
+)
 
 
 def relative_vorticity(
@@ -1124,9 +1722,14 @@ def relative_vorticity(
     dx,
     dy,
 ):
-    """Relative vorticity reconstructed at scalar centres."""
+    """
+    Return scalar-centred relative vorticity.
 
-    return corner_to_center(
+    Native curl is first evaluated at geometric corners and then averaged
+    to scalar centres.
+    """
+
+    corner_vorticity = (
         relative_vorticity_corner(
             u,
             v,
@@ -1135,107 +1738,136 @@ def relative_vorticity(
         )
     )
 
+    return corner_to_center(
+        corner_vorticity
+    )
+
+
+# =====================================================================
+# Thickness-buoyancy interaction
+# =====================================================================
+
+
 def signed_jacobian(
     D,
     theta,
     dx,
     dy,
-    theta_trace=None,
+    theta_trace,
 ):
-    """Return the signed thickness-buoyancy Jacobian.
+    """
+    Return
 
-    J(D, theta) = D_x theta_y - D_y theta_x.
+        J(D, theta)
+            = D_x * theta_y
+              - D_y * theta_x.
+
+    D uses the generic bounded scalar derivative.
+
+    theta uses the fixed connected geometric thermal trace.
     """
 
-    Dx, Dy = scalar_gradient(
+    D = _validate_scalar_field(
         D,
-        dx,
-        dy,
+        name="D",
     )
 
-    if theta_trace is None:
+    theta = _validate_scalar_field(
+        theta,
+        name="theta",
+    )
 
-        theta_x, theta_y = (
-            scalar_gradient(
-                theta,
-                dx,
-                dy,
-            )
+    if D.shape != theta.shape:
+        raise ValueError(
+            "D and theta must have the same shape."
         )
 
-    else:
-
-        theta_x, theta_y = (
-            scalar_gradient_with_trace(
-                theta,
-                dx,
-                dy,
-                theta_trace,
-            )
+    D_x, D_y = (
+        scalar_gradient(
+            D,
+            dx,
+            dy,
         )
+    )
+
+    theta_x, theta_y = (
+        scalar_gradient_with_trace(
+            theta,
+            dx,
+            dy,
+            theta_trace,
+        )
+    )
 
     return (
-        Dx * theta_y
-        - Dy * theta_x
+        D_x
+        * theta_y
+        - D_y
+        * theta_x
     )
+
 
 def misalignment_angle(
     D,
     theta,
     dx,
     dy,
-    theta_trace=None,
+    theta_trace,
     relative_tolerance=1.0e-10,
     absolute_tolerance=1.0e-14,
 ):
-    """Angle between grad(D) and grad(theta).
+    """
+    Return the angle between grad(D) and grad(theta).
 
-    The returned angle lies in
+    The result lies in [0, pi].
 
-        [0, pi].
-
-    Locations where either gradient direction is numerically
-    undefined are returned as NaN.
+    Where either gradient magnitude is below the scale-aware tolerance,
+    the angle is returned as NaN.
     """
 
-    Dx, Dy = scalar_gradient(
+    D = _validate_scalar_field(
         D,
-        dx,
-        dy,
+        name="D",
     )
 
-    if theta_trace is None:
-
-        theta_x, theta_y = (
-            scalar_gradient(
-                theta,
-                dx,
-                dy,
-            )
-        )
-
-    else:
-
-        theta_x, theta_y = (
-            scalar_gradient_with_trace(
-                theta,
-                dx,
-                dy,
-                theta_trace,
-            )
-        )
-
-    mag_D = np.hypot(
-        Dx,
-        Dy,
+    theta = _validate_scalar_field(
+        theta,
+        name="theta",
     )
 
-    mag_theta = np.hypot(
+    if D.shape != theta.shape:
+        raise ValueError(
+            "D and theta must have the same shape."
+        )
+
+    D_x, D_y = (
+        scalar_gradient(
+            D,
+            dx,
+            dy,
+        )
+    )
+
+    theta_x, theta_y = (
+        scalar_gradient_with_trace(
+            theta,
+            dx,
+            dy,
+            theta_trace,
+        )
+    )
+
+    D_magnitude = np.hypot(
+        D_x,
+        D_y,
+    )
+
+    theta_magnitude = np.hypot(
         theta_x,
         theta_y,
     )
 
-    tol_D = max(
+    D_tolerance = max(
         float(
             absolute_tolerance
         ),
@@ -1244,12 +1876,12 @@ def misalignment_angle(
         )
         * float(
             np.nanmax(
-                mag_D
+                D_magnitude
             )
         ),
     )
 
-    tol_theta = max(
+    theta_tolerance = max(
         float(
             absolute_tolerance
         ),
@@ -1258,94 +1890,87 @@ def misalignment_angle(
         )
         * float(
             np.nanmax(
-                mag_theta
+                theta_magnitude
             )
         ),
     )
 
     valid = (
         np.isfinite(
-            mag_D
+            D_magnitude
         )
         & np.isfinite(
-            mag_theta
+            theta_magnitude
         )
         & (
-            mag_D
-            > tol_D
+            D_magnitude
+            > D_tolerance
         )
         & (
-            mag_theta
-            > tol_theta
+            theta_magnitude
+            > theta_tolerance
         )
     )
 
     angle = np.full(
-        np.shape(D),
+        D.shape,
         np.nan,
-        dtype=np.float64,
+        dtype=float,
     )
 
-    cosine = np.zeros_like(
-        angle
+    cosine = np.zeros(
+        D.shape,
+        dtype=float,
     )
 
-    cosine[valid] = np.clip(
-        (
-            Dx[valid]
-            * theta_x[valid]
-            + Dy[valid]
-            * theta_y[valid]
-        )
-        / (
-            mag_D[valid]
-            * mag_theta[valid]
-        ),
+    cosine[
+        valid
+    ] = (
+        D_x[
+            valid
+        ]
+        * theta_x[
+            valid
+        ]
+        + D_y[
+            valid
+        ]
+        * theta_y[
+            valid
+        ]
+    ) / (
+        D_magnitude[
+            valid
+        ]
+        * theta_magnitude[
+            valid
+        ]
+    )
+
+    cosine[
+        valid
+    ] = np.clip(
+        cosine[
+            valid
+        ],
         -1.0,
         1.0,
     )
 
-    angle[valid] = np.arccos(
-        cosine[valid]
+    angle[
+        valid
+    ] = np.arccos(
+        cosine[
+            valid
+        ]
     )
 
     return angle
 
 
-def pv_source(
-    jacobian,
-    D,
-):
-    """Theoretical TRSW PV source.
-
-    S_q = J(D, theta) / (2 D).
-    """
-
-    D = _as_float(
-        D
-    )
-
-    if (
-        np.any(
-            D <= 0.0
-        )
-        or not np.all(
-            np.isfinite(D)
-        )
-    ):
-        raise ValueError(
-            "PV source requires "
-            "positive finite D"
-        )
-
-    return (
-        _as_float(
-            jacobian
-        )
-        / (
-            2.0 * D
-        )
-    )
+# =====================================================================
+# Vorticity and PV helpers
+# =====================================================================
 
 
 def total_vorticity(
@@ -1353,17 +1978,24 @@ def total_vorticity(
     f0,
     epsilon,
 ):
-    """Return the nondimensional total vorticity.
+    """
+    Return the authoritative nondimensional total vorticity
 
-    omega_a = f0 + epsilon * zeta.
+        f0 + epsilon * zeta.
     """
 
+    zeta = _as_float_array(
+        zeta
+    )
+
     return (
-        float(f0)
-        + float(epsilon)
-        * _as_float(
-            zeta
+        float(
+            f0
         )
+        + float(
+            epsilon
+        )
+        * zeta
     )
 
 
@@ -1371,68 +2003,171 @@ def potential_vorticity(
     total,
     D,
 ):
-    """Return TRSW potential vorticity.
+    """
+    Return
 
-    q = (f0 + epsilon*zeta) / D.
+        q = total_vorticity / D.
     """
 
-    D = _as_float(
+    total = _as_float_array(
+        total
+    )
+
+    D = _as_float_array(
         D
     )
 
-    if (
-        np.any(
-            D <= 0.0
+    if total.shape != D.shape:
+        raise ValueError(
+            "total vorticity and D must have the same shape."
         )
-        or not np.all(
-            np.isfinite(D)
+
+    if not np.all(
+        np.isfinite(
+            D
         )
     ):
         raise ValueError(
-            "potential vorticity requires "
-            "positive finite D"
+            "D contains non-finite values."
+        )
+
+    if np.any(
+        D <= 0.0
+    ):
+        raise ValueError(
+            "D must be strictly positive."
         )
 
     return (
-        _as_float(
-            total
-        )
+        total
         / D
     )
+
+
+def pv_source(
+    jacobian,
+    D,
+):
+    """
+    Return the theoretical TRSW PV source
+
+        J(D, theta) / (2 D).
+    """
+
+    jacobian = _as_float_array(
+        jacobian
+    )
+
+    D = _as_float_array(
+        D
+    )
+
+    if jacobian.shape != D.shape:
+        raise ValueError(
+            "jacobian and D must have the same shape."
+        )
+
+    if np.any(
+        D <= 0.0
+    ):
+        raise ValueError(
+            "D must be strictly positive."
+        )
+
+    return (
+        jacobian
+        / (
+            2.0
+            * D
+        )
+    )
+
+
+# =====================================================================
+# Material scalar advection
+# =====================================================================
+
+
 def material_advection(
-    q,
+    scalar,
     u,
     v,
     dx,
     dy,
+    trace=None,
 ):
-    """Return the spatial part of the material derivative of q.
+    """
+    Return
 
-    Computes
-
-        u_c q_x + v_c q_y
+        u_c * scalar_x
+        + v_c * scalar_y
 
     at scalar centres.
 
-    The q gradients use bounded second-order derivatives and therefore
-    never wrap data from one physical wall to the opposite wall.
+    If `trace` is supplied, the scalar gradient uses the fixed connected
+    geometric trace.
+
+    Otherwise the generic bounded scalar gradient is used.
     """
 
-    qx, qy = scalar_gradient(
-        q,
-        dx,
-        dy,
+    scalar = _validate_scalar_field(
+        scalar
     )
 
-    uc = u_to_center(
-        u
+    if trace is None:
+
+        scalar_x, scalar_y = (
+            scalar_gradient(
+                scalar,
+                dx,
+                dy,
+            )
+        )
+
+    else:
+
+        scalar_x, scalar_y = (
+            scalar_gradient_with_trace(
+                scalar,
+                dx,
+                dy,
+                trace,
+            )
+        )
+
+    u_center = (
+        u_to_center(
+            u
+        )
     )
 
-    vc = v_to_center(
-        v
+    v_center = (
+        v_to_center(
+            v
+        )
     )
+
+    if (
+        u_center.shape
+        != scalar.shape
+    ):
+        raise ValueError(
+            "u is incompatible with the scalar grid."
+        )
+
+    if (
+        v_center.shape
+        != scalar.shape
+    ):
+        raise ValueError(
+            "v is incompatible with the scalar grid."
+        )
 
     return (
-        uc * qx
-        + vc * qy
+        u_center
+        * scalar_x
+        + v_center
+        * scalar_y
     )
+
+

@@ -1,50 +1,75 @@
-"""Visualise solid-wall TRSW NetCDF output.
+"""
+Visualisation utilities for the bounded solid-wall TRSW model.
 
-Available modes:
+This module reads the staggered NetCDF output produced by saver.py.
 
-    surface
-    scalar
-    speed
-    forcing
-    pvbudget
-    timeseries
+NetCDF grid layout
+------------------
+Scalar fields:
+    (time, y, x)
 
-The visualisation routines are adapted to the bounded Arakawa C-grid.
+u:
+    (time, y, x_u)
 
-Velocity fields are centred using adjacent physical C-grid faces:
+v:
+    (time, y_v, x)
 
-    u_c = 0.5 * (u_left + u_right)
+For scalar-centred velocity diagnostics,
 
-    v_c = 0.5 * (v_bottom + v_top)
+    u_c = 0.5 * (u_west + u_east)
+
+    v_c = 0.5 * (v_south + v_north)
 
 No periodic wrapping is used.
+
+Available modes
+---------------
+scalar
+    Animate one scalar-centred field.
+
+speed
+    Animate scalar-centred horizontal speed.
+
+forcing
+    Animate the principal thickness/buoyancy/vorticity diagnostics.
+
+pvbudget
+    Animate the theoretical PV source, diagnosed material PV tendency,
+    and PV-budget residual.
+
+timeseries
+    Plot saved scalar diagnostic time series.
 """
 
-from __future__ import annotations
-
 import argparse
+
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-from matplotlib import animation
-from matplotlib.colors import Normalize, TwoSlopeNorm
-
 import numpy as np
+
+import matplotlib.pyplot as plt
+
+from matplotlib import animation
+
+from matplotlib.colors import (
+    Normalize,
+    TwoSlopeNorm,
+)
+
 from netCDF4 import Dataset
 
 
-# ---------------------------------------------------------------------
-# Default NetCDF file.
-# ---------------------------------------------------------------------
-
-DEFAULT_FILE = "trsw_cgrid_solid_wall.nc"
+# =====================================================================
+# Defaults
+# =====================================================================
 
 
-# ---------------------------------------------------------------------
-# Signed diagnostic fields.
-# ---------------------------------------------------------------------
+DEFAULT_FILE = (
+    "trsw_cgrid_solid_wall.nc"
+)
 
-SIGNED = {
+
+SIGNED_FIELDS = {
     "signed_jacobian",
     "relative_vorticity",
     "pv_source",
@@ -52,10 +77,6 @@ SIGNED = {
     "pv_budget_residual",
 }
 
-
-# ---------------------------------------------------------------------
-# Scalar-centred fields available for direct plotting.
-# ---------------------------------------------------------------------
 
 SCALAR_FIELDS = (
     "xi",
@@ -75,10 +96,6 @@ SCALAR_FIELDS = (
 )
 
 
-# ---------------------------------------------------------------------
-# Four-panel forcing-response diagnostic view.
-# ---------------------------------------------------------------------
-
 FORCING_FIELDS = (
     "misalignment_angle",
     "signed_jacobian",
@@ -87,22 +104,14 @@ FORCING_FIELDS = (
 )
 
 
-# ---------------------------------------------------------------------
-# Three-panel PV-budget view.
-# ---------------------------------------------------------------------
-
-PVBUDGET_FIELDS = (
+PV_BUDGET_FIELDS = (
     "pv_source",
     "material_pv_tendency",
     "pv_budget_residual",
 )
 
 
-# ---------------------------------------------------------------------
-# Scalar time-series diagnostics.
-# ---------------------------------------------------------------------
-
-SERIES_FIELDS = (
+TIME_SERIES_FIELDS = (
     "signed_jacobian_rms",
     "vorticity_rms",
     "vorticity_max_abs",
@@ -113,53 +122,148 @@ SERIES_FIELDS = (
 )
 
 
-def _read(nc, name):
-    """Read one NetCDF variable as a floating-point NumPy array."""
+# =====================================================================
+# NetCDF helpers
+# =====================================================================
 
-    if name not in nc.variables:
+
+def _read_variable(
+    dataset,
+    name,
+):
+    """
+    Read one NetCDF variable as a floating-point NumPy array.
+
+    Masked values are converted to NaN.
+    """
+
+    if name not in dataset.variables:
+
         raise KeyError(
-            f"{name!r} not found in NetCDF file"
+            f"Variable '{name}' is not present in the NetCDF file."
         )
 
-    return np.ma.filled(
-        nc.variables[name][:],
-        np.nan,
-    ).astype(float)
+    return (
+        np.ma.filled(
+            dataset.variables[
+                name
+            ][:],
+            np.nan,
+        )
+        .astype(
+            float
+        )
+    )
 
 
-def load(filename, names):
-    """Load scalar coordinates, time, and selected variables."""
+def load_fields(
+    filename,
+    names,
+):
+    """
+    Load coordinates, time, and selected variables.
 
-    with Dataset(filename) as nc:
+    Parameters
+    ----------
+    filename
+        NetCDF filename.
 
-        x = _read(nc, "x")
-        y = _read(nc, "y")
-        time = _read(nc, "time")
+    names
+        Iterable of variable names.
 
-        values = {
-            name: _read(nc, name)
+    Returns
+    -------
+    x, y, time, fields
+    """
+
+    filename = Path(
+        filename
+    )
+
+    if not filename.is_file():
+
+        raise FileNotFoundError(
+            filename
+        )
+
+    with Dataset(
+        filename,
+        "r",
+    ) as dataset:
+
+        x = (
+            _read_variable(
+                dataset,
+                "x",
+            )
+        )
+
+        y = (
+            _read_variable(
+                dataset,
+                "y",
+            )
+        )
+
+        time = (
+            _read_variable(
+                dataset,
+                "time",
+            )
+        )
+
+        fields = {
+            name: (
+                _read_variable(
+                    dataset,
+                    name,
+                )
+            )
             for name in names
         }
 
-    return x, y, time, values
+    return (
+        x,
+        y,
+        time,
+        fields,
+    )
 
 
-def velocity_at_cell_centres(u, v):
-    """Interpolate bounded C-grid velocity to scalar centres.
+# =====================================================================
+# Staggered velocity reconstruction
+# =====================================================================
 
-    NetCDF velocity ordering is
 
-        u : (time, y, x_u)
+def velocity_at_cell_centres(
+    u,
+    v,
+):
+    """
+    Interpolate staggered velocity histories to scalar centres.
 
-        v : (time, y_v, x)
+    Parameters
+    ----------
+    u
+        Shape
 
-    so
+            (time, y, x_u)
 
-        u_c = 0.5 * (u_left + u_right)
+    v
+        Shape
 
-    and
+            (time, y_v, x)
 
-        v_c = 0.5 * (v_bottom + v_top).
+    Returns
+    -------
+    u_center, v_center
+        Both have shape
+
+            (time, y, x).
+
+    Notes
+    -----
+    The interpolation uses adjacent bounded faces only.
 
     No periodic wrapping is used.
     """
@@ -175,88 +279,156 @@ def velocity_at_cell_centres(u, v):
     )
 
     if u.ndim != 3:
+
         raise ValueError(
-            "u must have shape "
-            "(time, y, x_u)"
+            "u must have shape (time, y, x_u)."
         )
 
     if v.ndim != 3:
+
         raise ValueError(
-            "v must have shape "
-            "(time, y_v, x)"
+            "v must have shape (time, y_v, x)."
         )
 
-    u_center = 0.5 * (
-        u[:, :, :-1]
-        + u[:, :, 1:]
-    )
+    if u.shape[0] != v.shape[0]:
 
-    v_center = 0.5 * (
-        v[:, :-1, :]
-        + v[:, 1:, :]
-    )
-
-    if u_center.shape != v_center.shape:
         raise ValueError(
-            "centred u and v arrays "
-            "have incompatible shapes"
+            "u and v must contain the same number of time records."
         )
 
-    return u_center, v_center
+    nx = (
+        u.shape[2]
+        - 1
+    )
+
+    ny = (
+        v.shape[1]
+        - 1
+    )
+
+    if u.shape[1] != ny:
+
+        raise ValueError(
+            "u and v have incompatible y dimensions."
+        )
+
+    if v.shape[2] != nx:
+
+        raise ValueError(
+            "u and v have incompatible x dimensions."
+        )
 
 
-def finite_limits(array):
-    """Return finite minimum and maximum values."""
+    # -----------------------------------------------------------------
+    # u at scalar centres.
+    # -----------------------------------------------------------------
 
-    array = np.asarray(
-        array,
+    u_center = (
+        0.5
+        * (
+            u[
+                :,
+                :,
+                :-1,
+            ]
+            + u[
+                :,
+                :,
+                1:,
+            ]
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # v at scalar centres.
+    # -----------------------------------------------------------------
+
+    v_center = (
+        0.5
+        * (
+            v[
+                :,
+                :-1,
+                :,
+            ]
+            + v[
+                :,
+                1:,
+                :,
+            ]
+        )
+    )
+
+    return (
+        u_center,
+        v_center,
+    )
+
+
+# =====================================================================
+# Plot scaling
+# =====================================================================
+
+
+def _finite_min_max(
+    field,
+):
+    """
+    Return finite minimum and maximum values.
+    """
+
+    field = np.asarray(
+        field,
         dtype=float,
     )
 
-    finite = array[
-        np.isfinite(array)
+    finite = field[
+        np.isfinite(
+            field
+        )
     ]
 
     if finite.size == 0:
-        raise ValueError(
-            "field contains no finite values"
+
+        return (
+            0.0,
+            1.0,
         )
 
-    lower = float(
-        finite.min()
+    return (
+        float(
+            np.min(
+                finite
+            )
+        ),
+        float(
+            np.max(
+                finite
+            )
+        ),
     )
 
-    upper = float(
-        finite.max()
-    )
 
-    if np.isclose(
-        lower,
-        upper,
-    ):
-        padding = max(
-            abs(lower) * 1.0e-6,
-            1.0e-12,
-        )
-
-        lower -= padding
-        upper += padding
-
-    return lower, upper
-
-
-def norm_for(
+def _field_norm(
     name,
-    array,
-    shared=None,
+    field,
+    shared_signed_amplitude=None,
 ):
-    """Choose colour normalization and colour map for a field."""
+    """
+    Choose a colour normalization and colormap for one field.
+    """
 
-    # -------------------------------------------------------------
-    # Misalignment angle:
-    #
-    #     0 <= alpha <= pi.
-    # -------------------------------------------------------------
+    minimum, maximum = (
+        _finite_min_max(
+            field
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Misalignment angle.
+    # -----------------------------------------------------------------
 
     if name == "misalignment_angle":
 
@@ -268,38 +440,39 @@ def norm_for(
             "viridis",
         )
 
-    lower, upper = finite_limits(
-        array
-    )
 
-    # -------------------------------------------------------------
-    # Signed fields use a zero-centred diverging colour map.
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
+    # Signed fields.
+    # -----------------------------------------------------------------
 
     if (
-        name in SIGNED
+        name in SIGNED_FIELDS
         or (
-            lower < 0.0 < upper
+            minimum < 0.0
+            and maximum > 0.0
         )
     ):
 
-        if shared is None:
+        if shared_signed_amplitude is None:
 
             amplitude = max(
-                abs(lower),
-                abs(upper),
+                abs(
+                    minimum
+                ),
+                abs(
+                    maximum
+                ),
+                1.0e-14,
             )
 
         else:
 
-            amplitude = float(
-                shared
+            amplitude = max(
+                float(
+                    shared_signed_amplitude
+                ),
+                1.0e-14,
             )
-
-        amplitude = max(
-            amplitude,
-            1.0e-12,
-        )
 
         return (
             TwoSlopeNorm(
@@ -310,58 +483,58 @@ def norm_for(
             "RdBu_r",
         )
 
-    # -------------------------------------------------------------
-    # Unsigned field.
-    # -------------------------------------------------------------
+
+    # -----------------------------------------------------------------
+    # Unsigned fields.
+    # -----------------------------------------------------------------
+
+    if np.isclose(
+        minimum,
+        maximum,
+    ):
+
+        scale = max(
+            abs(
+                minimum
+            ),
+            1.0,
+        )
+
+        minimum = (
+            minimum
+            - 1.0e-12
+            * scale
+        )
+
+        maximum = (
+            maximum
+            + 1.0e-12
+            * scale
+        )
 
     return (
         Normalize(
-            vmin=lower,
-            vmax=upper,
+            vmin=minimum,
+            vmax=maximum,
         ),
         "viridis",
     )
 
 
-def frame_indices(
-    nt,
-    stride,
+# =====================================================================
+# Geometry helpers
+# =====================================================================
+
+
+def _scalar_extent(
+    x,
+    y,
 ):
-    """Return animation frame indices.
-
-    The final stored model state is always included.
     """
+    Return the physical basin extent from scalar-centre coordinates.
 
-    if nt < 1:
-        raise ValueError(
-            "at least one time record "
-            "is required"
-        )
-
-    if stride < 1:
-        raise ValueError(
-            "--stride must be at least 1"
-        )
-
-    indices = np.arange(
-        0,
-        nt,
-        stride,
-        dtype=int,
-    )
-
-    if indices[-1] != nt - 1:
-
-        indices = np.append(
-            indices,
-            nt - 1,
-        )
-
-    return indices
-
-
-def scalar_extent(x, y):
-    """Return the physical plotting extent from scalar-centre coordinates."""
+    Scalar centres lie half a cell inside the physical walls.
+    """
 
     x = np.asarray(
         x,
@@ -373,227 +546,437 @@ def scalar_extent(x, y):
         dtype=float,
     )
 
-    if x.size < 2 or y.size < 2:
+    if x.size < 2:
+
         raise ValueError(
-            "at least two scalar coordinates "
-            "are required"
+            "At least two x coordinates are required."
         )
 
-    dx = x[1] - x[0]
-    dy = y[1] - y[0]
+    if y.size < 2:
+
+        raise ValueError(
+            "At least two y coordinates are required."
+        )
+
+    dx = (
+        x[
+            1
+        ]
+        - x[
+            0
+        ]
+    )
+
+    dy = (
+        y[
+            1
+        ]
+        - y[
+            0
+        ]
+    )
 
     return (
-        x[0] - 0.5 * dx,
-        x[-1] + 0.5 * dx,
-        y[0] - 0.5 * dy,
-        y[-1] + 0.5 * dy,
+        x[
+            0
+        ]
+        - 0.5
+        * dx,
+        x[
+            -1
+        ]
+        + 0.5
+        * dx,
+        y[
+            0
+        ]
+        - 0.5
+        * dy,
+        y[
+            -1
+        ]
+        + 0.5
+        * dy,
     )
+
+
+def _animation_frames(
+    number_of_times,
+    stride,
+):
+    """
+    Return animation frame indices while always retaining the final time.
+    """
+
+    if stride < 1:
+
+        raise ValueError(
+            "stride must be at least 1."
+        )
+
+    frames = np.arange(
+        0,
+        number_of_times,
+        stride,
+        dtype=int,
+    )
+
+    if frames.size == 0:
+
+        frames = np.array(
+            [
+                0,
+            ],
+            dtype=int,
+        )
+
+    if frames[
+        -1
+    ] != (
+        number_of_times
+        - 1
+    ):
+
+        frames = np.append(
+            frames,
+            number_of_times
+            - 1,
+        )
+
+    return frames
+
+
+# =====================================================================
+# Scalar-panel animation
+# =====================================================================
 
 
 def animate_panels(
     x,
     y,
     time,
-    arrays,
+    fields,
     names,
-    stride,
-    interval,
+    stride=1,
+    interval=40,
 ):
-    """Create a multi-panel scalar-field animation."""
+    """
+    Animate one or more scalar-centred fields.
 
-    frames = frame_indices(
-        len(time),
-        stride,
+    Parameters
+    ----------
+    x, y
+        Scalar-centre coordinates.
+
+    time
+        Saved-time coordinate.
+
+    fields
+        Dictionary of arrays with shape
+
+            (time, y, x).
+
+    names
+        Ordered field names to display.
+
+    stride
+        Saved-record stride.
+
+    interval
+        Animation interval in milliseconds.
+
+    Returns
+    -------
+    figure, animation_object
+    """
+
+    time = np.asarray(
+        time,
+        dtype=float,
     )
 
-    number_of_fields = len(
+    names = tuple(
         names
     )
 
-    if number_of_fields == 4:
+    if len(
+        names
+    ) == 0:
+
+        raise ValueError(
+            "At least one field must be supplied."
+        )
+
+    frames = (
+        _animation_frames(
+            len(
+                time
+            ),
+            stride,
+        )
+    )
+
+    extent = (
+        _scalar_extent(
+            x,
+            y,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Panel layout.
+    # -----------------------------------------------------------------
+
+    if len(
+        names
+    ) == 1:
+
+        number_of_columns = 1
+
+    elif len(
+        names
+    ) == 4:
+
         number_of_columns = 2
+
     else:
-        number_of_columns = number_of_fields
+
+        number_of_columns = min(
+            3,
+            len(
+                names
+            ),
+        )
 
     number_of_rows = int(
         np.ceil(
-            number_of_fields
+            len(
+                names
+            )
             / number_of_columns
         )
     )
 
-    figure, axes = plt.subplots(
-        number_of_rows,
-        number_of_columns,
-        figsize=(
-            5.2 * number_of_columns,
-            4.3 * number_of_rows,
-        ),
-        squeeze=False,
-        constrained_layout=True,
+    figure, axes = (
+        plt.subplots(
+            number_of_rows,
+            number_of_columns,
+            figsize=(
+                5.0
+                * number_of_columns,
+                4.2
+                * number_of_rows,
+            ),
+            squeeze=False,
+            constrained_layout=True,
+        )
     )
 
     axes = axes.ravel()
 
-    # -------------------------------------------------------------
-    # For the first two PV-budget panels, use the same symmetric
-    # colour scale so that the theoretical source and diagnosed
-    # material tendency can be compared directly.
-    # -------------------------------------------------------------
 
-    shared = None
+    # -----------------------------------------------------------------
+    # For the PV-budget comparison, use one common signed scale for
+    # source and diagnosed material tendency.
+    # -----------------------------------------------------------------
+
+    shared_pv_amplitude = None
 
     if (
-        len(names) >= 2
-        and tuple(names[:2])
-        == (
-            "pv_source",
-            "material_pv_tendency",
+        len(
+            names
         )
+        >= 2
+        and names[
+            0
+        ]
+        == "pv_source"
+        and names[
+            1
+        ]
+        == "material_pv_tendency"
     ):
 
-        shared = max(
-            float(
-                np.nanmax(
-                    np.abs(
-                        arrays[
-                            names[0]
-                        ]
-                    )
-                )
-            ),
-            float(
-                np.nanmax(
-                    np.abs(
-                        arrays[
-                            names[1]
-                        ]
-                    )
-                )
-            ),
+        source_min, source_max = (
+            _finite_min_max(
+                fields[
+                    "pv_source"
+                ]
+            )
         )
 
-    extent = scalar_extent(
-        x,
-        y,
-    )
+        tendency_min, tendency_max = (
+            _finite_min_max(
+                fields[
+                    "material_pv_tendency"
+                ]
+            )
+        )
+
+        shared_pv_amplitude = max(
+            abs(
+                source_min
+            ),
+            abs(
+                source_max
+            ),
+            abs(
+                tendency_min
+            ),
+            abs(
+                tendency_max
+            ),
+            1.0e-14,
+        )
+
+
+    # -----------------------------------------------------------------
+    # Initial images.
+    # -----------------------------------------------------------------
 
     images = []
 
-    # -------------------------------------------------------------
-    # Create initial panels.
-    # -------------------------------------------------------------
-
-    for panel, name in enumerate(
+    for panel_index, name in enumerate(
         names
     ):
 
-        if (
-            shared is not None
-            and panel < 2
+        if name not in fields:
+
+            raise KeyError(
+                f"Field '{name}' was not loaded."
+            )
+
+        field = np.asarray(
+            fields[
+                name
+            ],
+            dtype=float,
+        )
+
+        if field.ndim != 3:
+
+            raise ValueError(
+                f"Field '{name}' must have shape (time, y, x)."
+            )
+
+        if field.shape[
+            0
+        ] != len(
+            time
         ):
 
-            normalization, colour_map = norm_for(
-                name,
-                arrays[name],
-                shared=shared,
+            raise ValueError(
+                f"Field '{name}' has an incompatible time dimension."
+            )
+
+        if (
+            shared_pv_amplitude is not None
+            and panel_index < 2
+        ):
+
+            normalization, colormap = (
+                _field_norm(
+                    name,
+                    field,
+                    shared_signed_amplitude=shared_pv_amplitude,
+                )
             )
 
         else:
 
-            normalization, colour_map = norm_for(
-                name,
-                arrays[name],
+            normalization, colormap = (
+                _field_norm(
+                    name,
+                    field,
+                )
             )
 
-        image = axes[
-            panel
-        ].imshow(
-            arrays[
-                name
-            ][
-                frames[0]
-            ],
-            origin="lower",
-            extent=extent,
-            aspect="equal",
-            cmap=colour_map,
-            norm=normalization,
+        image = (
+            axes[
+                panel_index
+            ].imshow(
+                field[
+                    frames[
+                        0
+                    ]
+                ],
+                origin="lower",
+                extent=extent,
+                aspect="equal",
+                interpolation="nearest",
+                norm=normalization,
+                cmap=colormap,
+            )
         )
 
         axes[
-            panel
+            panel_index
         ].set_title(
             name
         )
 
         axes[
-            panel
+            panel_index
         ].set_xlabel(
             "x"
         )
 
         axes[
-            panel
+            panel_index
         ].set_ylabel(
             "y"
         )
 
-        colour_bar = figure.colorbar(
+        figure.colorbar(
             image,
             ax=axes[
-                panel
+                panel_index
             ],
-            pad=0.02,
         )
-
-        if name == "misalignment_angle":
-
-            colour_bar.set_ticks(
-                [
-                    0.0,
-                    np.pi / 2.0,
-                    np.pi,
-                ]
-            )
-
-            colour_bar.set_ticklabels(
-                [
-                    "0",
-                    "pi/2",
-                    "pi",
-                ]
-            )
 
         images.append(
             image
         )
 
-    # -------------------------------------------------------------
+
+    # -----------------------------------------------------------------
     # Hide unused axes.
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
 
     for axis in axes[
-        number_of_fields:
+        len(
+            names
+        ):
     ]:
 
         axis.set_visible(
             False
         )
 
-    title = figure.suptitle(
-        f"t = {time[frames[0]]:.6g}"
+
+    # -----------------------------------------------------------------
+    # Figure title.
+    # -----------------------------------------------------------------
+
+    title = (
+        figure.suptitle(
+            f"t = {time[frames[0]]:.6g}"
+        )
     )
 
-    # -------------------------------------------------------------
+
+    # -----------------------------------------------------------------
     # Animation update.
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
 
-    def update(frame_number):
+    def update(
+        animation_index,
+    ):
 
-        frame = int(
+        frame = (
             frames[
-                frame_number
+                animation_index
             ]
         )
 
@@ -603,7 +986,7 @@ def animate_panels(
         ):
 
             image.set_data(
-                arrays[
+                fields[
                     name
                 ][
                     frame
@@ -615,18 +998,25 @@ def animate_panels(
         )
 
         return (
-            tuple(images)
+            tuple(
+                images
+            )
             + (
                 title,
             )
         )
 
-    animation_object = animation.FuncAnimation(
-        figure,
-        update,
-        frames=len(frames),
-        interval=interval,
-        blit=False,
+
+    animation_object = (
+        animation.FuncAnimation(
+            figure,
+            update,
+            frames=len(
+                frames
+            ),
+            interval=interval,
+            blit=False,
+        )
     )
 
     return (
@@ -635,196 +1025,127 @@ def animate_panels(
     )
 
 
-def surface_animation(
-    x,
-    y,
+# =====================================================================
+# Diagnostic time-series plot
+# =====================================================================
+
+
+def plot_time_series(
     time,
-    array,
-    name,
-    stride,
-    interval,
+    fields,
 ):
-    """Create a three-dimensional surface animation."""
+    """
+    Plot the saved scalar diagnostic time series.
+    """
 
-    frames = frame_indices(
-        len(time),
-        stride,
+    time = np.asarray(
+        time,
+        dtype=float,
     )
 
-    lower, upper = finite_limits(
-        array
-    )
-
-    X, Y = np.meshgrid(
-        x,
-        y,
-        indexing="xy",
-    )
-
-    figure = plt.figure(
-        figsize=(
-            10,
-            7,
+    figure, axes = (
+        plt.subplots(
+            3,
+            1,
+            figsize=(
+                10,
+                10,
+            ),
+            sharex=True,
+            constrained_layout=True,
         )
-    )
-
-    axis = figure.add_subplot(
-        111,
-        projection="3d",
-    )
-
-    def draw(frame_number):
-
-        frame = int(
-            frames[
-                frame_number
-            ]
-        )
-
-        axis.clear()
-
-        surface = axis.plot_surface(
-            X,
-            Y,
-            array[
-                frame
-            ],
-            cmap="viridis",
-            vmin=lower,
-            vmax=upper,
-            linewidth=0,
-        )
-
-        axis.set_xlabel(
-            "x"
-        )
-
-        axis.set_ylabel(
-            "y"
-        )
-
-        axis.set_zlabel(
-            name
-        )
-
-        axis.set_zlim(
-            lower,
-            upper,
-        )
-
-        axis.set_title(
-            f"{name}; "
-            f"t = {time[frame]:.6g}"
-        )
-
-        return (
-            surface,
-        )
-
-    animation_object = animation.FuncAnimation(
-        figure,
-        draw,
-        frames=len(frames),
-        interval=interval,
-        blit=False,
-    )
-
-    return (
-        figure,
-        animation_object,
     )
 
 
-def timeseries_figure(
-    time,
-    values,
-):
-    """Create scalar diagnostic time-series plots."""
-
-    figure, axes = plt.subplots(
-        3,
-        1,
-        figsize=(
-            10,
-            10,
-        ),
-        sharex=True,
-        constrained_layout=True,
-    )
-
-    # -------------------------------------------------------------
-    # Thickness-buoyancy and PV-budget measures.
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
+    # Thickness-buoyancy and vorticity measures.
+    # -----------------------------------------------------------------
 
     for name in (
         "signed_jacobian_rms",
+        "vorticity_rms",
+        "vorticity_max_abs",
+    ):
+
+        axes[
+            0
+        ].plot(
+            time,
+            fields[
+                name
+            ],
+            label=name,
+        )
+
+    axes[
+        0
+    ].set_ylabel(
+        "RMS / maximum"
+    )
+
+
+    # -----------------------------------------------------------------
+    # PV-budget measures.
+    # -----------------------------------------------------------------
+
+    for name in (
         "pv_source_rms",
         "material_pv_tendency_rms",
         "pv_budget_residual_rms",
     ):
 
-        axes[0].plot(
+        axes[
+            1
+        ].plot(
             time,
-            values[
+            fields[
                 name
             ],
             label=name,
         )
 
-    axes[0].set_ylabel(
-        "RMS"
+    axes[
+        1
+    ].set_ylabel(
+        "PV diagnostic RMS"
     )
 
-    # -------------------------------------------------------------
-    # Vorticity measures.
-    # -------------------------------------------------------------
 
-    for name in (
-        "vorticity_rms",
-        "vorticity_max_abs",
-    ):
-
-        axes[1].plot(
-            time,
-            values[
-                name
-            ],
-            label=name,
-        )
-
-    axes[1].set_ylabel(
-        "vorticity"
-    )
-
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
     # Enstrophy.
-    # -------------------------------------------------------------
+    # -----------------------------------------------------------------
 
-    axes[2].plot(
+    axes[
+        2
+    ].plot(
         time,
-        values[
+        fields[
             "enstrophy"
         ],
         label="enstrophy",
     )
 
-    axes[2].set_ylabel(
+    axes[
+        2
+    ].set_ylabel(
         "enstrophy"
     )
 
-    axes[2].set_xlabel(
+    axes[
+        2
+    ].set_xlabel(
         "time"
     )
 
-    # -------------------------------------------------------------
-    # Common formatting.
-    # -------------------------------------------------------------
+
+    # -----------------------------------------------------------------
+    # Shared styling.
+    # -----------------------------------------------------------------
 
     for axis in axes:
 
         axis.grid(
-            True,
-            alpha=0.3,
+            alpha=0.3
         )
 
         axis.legend()
@@ -832,80 +1153,42 @@ def timeseries_figure(
     return figure
 
 
-def save_animation(
-    animation_object,
-    output,
-    interval,
-    dpi,
-):
-    """Save an animation as GIF or MP4."""
-
-    suffix = Path(
-        output
-    ).suffix.lower()
-
-    frames_per_second = max(
-        1,
-        round(
-            1000
-            / interval
-        ),
-    )
-
-    if suffix == ".gif":
-
-        writer = animation.PillowWriter(
-            fps=frames_per_second
-        )
-
-    elif suffix == ".mp4":
-
-        writer = animation.FFMpegWriter(
-            fps=frames_per_second,
-            bitrate=2400,
-        )
-
-    else:
-
-        raise ValueError(
-            "animation output must "
-            "use .gif or .mp4"
-        )
-
-    animation_object.save(
-        output,
-        writer=writer,
-        dpi=dpi,
-    )
+# =====================================================================
+# Command-line interface
+# =====================================================================
 
 
 def parse_args():
-    """Parse command-line arguments."""
+    """
+    Parse command-line arguments.
+    """
 
     parser = argparse.ArgumentParser(
         description=(
-            "Visualise solid-wall "
-            "TRSW NetCDF output."
+            "Visualise bounded solid-wall TRSW NetCDF output."
         )
     )
 
     parser.add_argument(
         "--input",
         default=DEFAULT_FILE,
-        help="input NetCDF file",
+        help=(
+            "Input NetCDF file. "
+            f"Default: {DEFAULT_FILE}"
+        ),
     )
 
     parser.add_argument(
         "--mode",
         choices=(
-            "surface",
             "scalar",
             "speed",
             "forcing",
             "pvbudget",
             "timeseries",
         ),
-        default="surface",
+        default="scalar",
+        help="Visualisation mode.",
     )
 
     parser.add_argument(
@@ -913,8 +1196,7 @@ def parse_args():
         choices=SCALAR_FIELDS,
         default="xi",
         help=(
-            "scalar field used by "
-            "surface/scalar modes"
+            "Scalar field used when --mode scalar is selected."
         ),
     )
 
@@ -922,7 +1204,9 @@ def parse_args():
         "--stride",
         type=int,
         default=1,
-        help="animation frame stride",
+        help=(
+            "Animation saved-record stride."
+        ),
     )
 
     parser.add_argument(
@@ -930,17 +1214,17 @@ def parse_args():
         type=int,
         default=40,
         help=(
-            "animation interval "
-            "in milliseconds"
+            "Animation frame interval in milliseconds."
         ),
     )
 
     parser.add_argument(
         "--save",
+        default=None,
         help=(
-            "optional output filename "
-            "(.gif, .mp4, or image for "
-            "timeseries mode)"
+            "Optional output filename. "
+            "Animations are saved as GIF files; "
+            "time-series plots are saved as static figures."
         ),
     )
 
@@ -948,156 +1232,199 @@ def parse_args():
         "--no-show",
         action="store_true",
         help=(
-            "do not open an interactive "
-            "plot window"
+            "Do not open an interactive plotting window."
         ),
-    )
-
-    parser.add_argument(
-        "--dpi",
-        type=int,
-        default=150,
     )
 
     return parser.parse_args()
 
 
-def main():
-    """Command-line visualisation entry point."""
+# =====================================================================
+# Main visualisation driver
+# =====================================================================
 
-    arguments = parse_args()
+
+def main():
+    """
+    Run the requested visualisation mode.
+    """
+
+    args = (
+        parse_args()
+    )
 
     input_path = Path(
-        arguments.input
+        args.input
     )
 
     if not input_path.is_file():
 
         raise FileNotFoundError(
-            arguments.input
+            input_path
         )
 
-    # =============================================================
-    # Scalar diagnostic time series.
-    # =============================================================
 
-    if arguments.mode == "timeseries":
+    # -----------------------------------------------------------------
+    # Time-series mode.
+    # -----------------------------------------------------------------
 
-        (
-            _,
-            _,
-            time,
-            values,
-        ) = load(
-            arguments.input,
-            SERIES_FIELDS,
-        )
-
-        figure = timeseries_figure(
-            time,
-            values,
-        )
-
-        if arguments.save:
-
-            figure.savefig(
-                arguments.save,
-                dpi=arguments.dpi,
-            )
-
-        if not arguments.no_show:
-
-            plt.show()
-
-        else:
-
-            plt.close(
-                figure
-            )
-
-        return
-
-    # =============================================================
-    # Cell-centred speed.
-    # =============================================================
-
-    if arguments.mode == "speed":
+    if args.mode == "timeseries":
 
         (
             x,
             y,
             time,
-            values,
-        ) = load(
-            arguments.input,
-            (
-                "u",
-                "v",
-            ),
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                TIME_SERIES_FIELDS,
+            )
+        )
+
+        figure = (
+            plot_time_series(
+                time,
+                fields,
+            )
+        )
+
+        animation_object = None
+
+
+    # -----------------------------------------------------------------
+    # Velocity-magnitude mode.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "speed":
+
+        (
+            x,
+            y,
+            time,
+            velocity_fields,
+        ) = (
+            load_fields(
+                input_path,
+                (
+                    "u",
+                    "v",
+                ),
+            )
         )
 
         (
             u_center,
             v_center,
-        ) = velocity_at_cell_centres(
-            values[
-                "u"
-            ],
-            values[
-                "v"
-            ],
+        ) = (
+            velocity_at_cell_centres(
+                velocity_fields[
+                    "u"
+                ],
+                velocity_fields[
+                    "v"
+                ],
+            )
         )
 
-        arrays = {
-            "speed": np.hypot(
-                u_center,
-                v_center,
-            )
+        speed = np.hypot(
+            u_center,
+            v_center,
+        )
+
+        fields = {
+            "speed": speed,
         }
 
-        names = (
-            "speed",
+        (
+            figure,
+            animation_object,
+        ) = (
+            animate_panels(
+                x,
+                y,
+                time,
+                fields,
+                (
+                    "speed",
+                ),
+                stride=args.stride,
+                interval=args.interval,
+            )
         )
 
-    # =============================================================
-    # Forcing-response diagnostic panels.
-    # =============================================================
 
-    elif arguments.mode == "forcing":
+    # -----------------------------------------------------------------
+    # Forcing / interaction diagnostics.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "forcing":
 
         (
             x,
             y,
             time,
-            arrays,
-        ) = load(
-            arguments.input,
-            FORCING_FIELDS,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                FORCING_FIELDS,
+            )
         )
 
-        names = FORCING_FIELDS
+        (
+            figure,
+            animation_object,
+        ) = (
+            animate_panels(
+                x,
+                y,
+                time,
+                fields,
+                FORCING_FIELDS,
+                stride=args.stride,
+                interval=args.interval,
+            )
+        )
 
-    # =============================================================
-    # PV-budget diagnostic panels.
-    # =============================================================
 
-    elif arguments.mode == "pvbudget":
+    # -----------------------------------------------------------------
+    # PV-budget diagnostics.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "pvbudget":
 
         (
             x,
             y,
             time,
-            arrays,
-        ) = load(
-            arguments.input,
-            PVBUDGET_FIELDS,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                PV_BUDGET_FIELDS,
+            )
         )
 
-        names = PVBUDGET_FIELDS
+        (
+            figure,
+            animation_object,
+        ) = (
+            animate_panels(
+                x,
+                y,
+                time,
+                fields,
+                PV_BUDGET_FIELDS,
+                stride=args.stride,
+                interval=args.interval,
+            )
+        )
 
-    # =============================================================
+
+    # -----------------------------------------------------------------
     # Single scalar field.
-    # =============================================================
+    # -----------------------------------------------------------------
 
     else:
 
@@ -1105,81 +1432,91 @@ def main():
             x,
             y,
             time,
-            arrays,
-        ) = load(
-            arguments.input,
-            (
-                arguments.field,
-            ),
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                (
+                    args.field,
+                ),
+            )
         )
-
-        names = (
-            arguments.field,
-        )
-
-    # =============================================================
-    # Construct requested animation.
-    # =============================================================
-
-    if arguments.mode == "surface":
 
         (
             figure,
             animation_object,
-        ) = surface_animation(
-            x,
-            y,
-            time,
-            arrays[
-                arguments.field
-            ],
-            arguments.field,
-            arguments.stride,
-            arguments.interval,
+        ) = (
+            animate_panels(
+                x,
+                y,
+                time,
+                fields,
+                (
+                    args.field,
+                ),
+                stride=args.stride,
+                interval=args.interval,
+            )
         )
 
-    else:
 
-        (
-            figure,
-            animation_object,
-        ) = animate_panels(
-            x,
-            y,
-            time,
-            arrays,
-            names,
-            arguments.stride,
-            arguments.interval,
+    # -----------------------------------------------------------------
+    # Optional file output.
+    # -----------------------------------------------------------------
+
+    if args.save is not None:
+
+        output_path = Path(
+            args.save
         )
 
-    # =============================================================
-    # Optional animation export.
-    # =============================================================
+        if animation_object is None:
 
-    if arguments.save:
+            figure.savefig(
+                output_path,
+                dpi=150,
+            )
 
-        save_animation(
-            animation_object,
-            arguments.save,
-            arguments.interval,
-            arguments.dpi,
-        )
+        else:
 
-    # =============================================================
+            frames_per_second = max(
+                1,
+                round(
+                    1000
+                    / args.interval
+                ),
+            )
+
+            animation_object.save(
+                output_path,
+                writer=animation.PillowWriter(
+                    fps=frames_per_second
+                ),
+            )
+
+
+    # -----------------------------------------------------------------
     # Interactive display.
-    # =============================================================
+    # -----------------------------------------------------------------
 
-    if not arguments.no_show:
-
-        plt.show()
-
-    else:
+    if args.no_show:
 
         plt.close(
             figure
         )
 
+    else:
+
+        plt.show()
+
+
+# =====================================================================
+# Script entry point
+# =====================================================================
+
 
 if __name__ == "__main__":
+
     main()
+
+
