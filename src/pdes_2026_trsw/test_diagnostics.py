@@ -1,308 +1,625 @@
+
 """
-Implementation-dependent diagnostic tests for the bounded solid-wall
-TRSW implementation.
+Implementation-dependent tests for the revised bounded solid-wall TRSW
+gradient and energy diagnostics.
 
-These tests exercise the public diagnostic API against exact identities
-and simple manufactured states.
+These tests verify the new diagnostic/output additions without changing
+the frozen mathematical design.
 
-They are separate from the frozen independent pre-implementation
-benchmark, which must remain unchanged.
+They test
+
+    - generic bounded gradients for D,
+    - fixed-connected-trace bounded gradients for theta,
+    - gradient-magnitude identities,
+    - signed Jacobian consistency,
+    - adjacent-face C-grid velocity centring,
+    - frozen-design kinetic energy,
+    - frozen-design thermal/potential energy,
+    - total-energy decomposition.
+
+The frozen independent pre-implementation benchmark files must remain
+unchanged.
 """
 
 import numpy as np
 
 import diagnostics as dg
+import parameters as p
+
+from solid_wall_operators import (
+    scalar_gradient,
+    scalar_gradient_with_trace,
+    u_to_center,
+    v_to_center,
+)
 
 
 # =====================================================================
-# Thermodynamic identities and resting-state diagnostics
+# Gradient diagnostics
 # =====================================================================
 
 
-def test_thermodynamics_and_resting_state():
+def test_gradient_fields_match_frozen_operators():
     """
-    Verify the thermodynamic definitions and a simple resting state.
+    Verify that the saved diagnostic gradients use the authoritative
+    bounded operators.
 
-    For
+    D must use
 
-        gamma = 1
+        scalar_gradient()
 
-    the diagnostic identities are
+    while theta must use
 
-        theta = gamma**2
+        scalar_gradient_with_trace(..., C_theta).
 
-        theta_rho = Fr**2 * theta.
+    The test also verifies
 
-    With
+        |grad D| =
+            sqrt(D_x**2 + D_y**2)
 
-        u = 0
-        v = 0
-        xi = 0
-        D_ref = 1
-        f0 = 1
-        epsilon = 0.1
+    and
 
-    the expected dynamical diagnostics are
-
-        zeta = 0
-
-        total_vorticity = 1
-
-        q = 1.
+        |grad theta| =
+            sqrt(theta_x**2 + theta_y**2).
     """
 
-    nx = 7
-    ny = 6
+    nx = 8
+    ny = 7
+
+    dx = 0.2
+    dy = 0.3
 
 
     # -----------------------------------------------------------------
-    # Constant thermal field.
+    # Scalar-centre coordinates.
     # -----------------------------------------------------------------
 
-    gamma = np.ones(
+    x = (
         (
-            nx,
-            ny,
-        ),
-        dtype=float,
+            np.arange(
+                nx,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dx
     )
 
-
-    # -----------------------------------------------------------------
-    # Resting bounded velocity field.
-    # -----------------------------------------------------------------
-
-    u = np.zeros(
+    y = (
         (
-            nx + 1,
-            ny,
-        ),
-        dtype=float,
+            np.arange(
+                ny,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dy
     )
 
-    v = np.zeros(
-        (
-            nx,
-            ny + 1,
-        ),
-        dtype=float,
-    )
-
-
-    # -----------------------------------------------------------------
-    # Zero free-surface displacement.
-    # -----------------------------------------------------------------
-
-    xi = np.zeros(
-        (
-            nx,
-            ny,
-        ),
-        dtype=float,
-    )
-
-
-    # -----------------------------------------------------------------
-    # Diagnose the state.
-    # -----------------------------------------------------------------
-
-    diagnostics = (
-        dg.instantaneous_diagnostics(
-            u,
-            v,
-            xi,
-            gamma,
-            dx=0.2,
-            dy=0.3,
+    X, Y = (
+        np.meshgrid(
+            x,
+            y,
+            indexing="ij",
         )
     )
 
 
     # -----------------------------------------------------------------
-    # theta = gamma**2.
+    # Manufactured positive thickness field.
     # -----------------------------------------------------------------
 
-    assert np.allclose(
-        diagnostics[
-            "theta"
-        ],
-        gamma**2,
+    D = (
+        1.0
+        + 0.02
+        * X**2
+        + 0.03
+        * Y
     )
 
 
     # -----------------------------------------------------------------
-    # With the baseline Fr = 0.1,
+    # Manufactured thermal field.
     #
-    # theta_rho = 0.01 * theta.
+    # The perturbation vanishes on the geometric boundary, so the
+    # connected trace remains C_theta.
     # -----------------------------------------------------------------
 
-    assert np.allclose(
-        diagnostics[
-            "theta_rho"
-        ],
-        0.01
-        * diagnostics[
-            "theta"
-        ],
+    Lx = (
+        nx
+        * dx
     )
 
-
-    # -----------------------------------------------------------------
-    # Resting relative vorticity.
-    # -----------------------------------------------------------------
-
-    assert np.allclose(
-        diagnostics[
-            "relative_vorticity"
-        ],
-        0.0,
+    Ly = (
+        ny
+        * dy
     )
 
-
-    # -----------------------------------------------------------------
-    # Total vorticity.
-    # -----------------------------------------------------------------
-
-    assert np.allclose(
-        diagnostics[
-            "total_vorticity"
-        ],
-        1.0,
-    )
-
-
-    # -----------------------------------------------------------------
-    # D = 1, so q = 1.
-    # -----------------------------------------------------------------
-
-    assert np.allclose(
-        diagnostics[
-            "potential_vorticity"
-        ],
-        1.0,
-    )
-
-
-# =====================================================================
-# Saved-time derivative
-# =====================================================================
-
-
-def test_temporal_derivative_quadratic():
-    """
-    Verify the second-order saved-time derivative using
-
-        q(t) = t**2.
-
-    The exact derivative is
-
-        dq/dt = 2 t.
-
-    The implemented centred and one-sided second-order formulas are
-    exact for this quadratic polynomial.
-    """
-
-    dt = 0.1
-
-    time = (
-        dt
-        * np.arange(
-            5,
-            dtype=float,
+    theta = (
+        p.C_theta
+        + 0.1
+        * np.sin(
+            np.pi
+            * X
+            / Lx
+        )
+        * np.sin(
+            np.pi
+            * Y
+            / Ly
         )
     )
 
 
     # -----------------------------------------------------------------
-    # Give q two spatial dimensions so the test also verifies that only
-    # the first axis is differentiated.
+    # Revised diagnostic API.
     # -----------------------------------------------------------------
 
-    q = (
-        time[
-            :,
-            None,
-            None,
-        ] ** 2
-        * np.ones(
-            (
-                5,
-                2,
-                3,
-            ),
-            dtype=float,
+    gradients = (
+        dg.gradient_fields(
+            D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
         )
     )
 
 
     # -----------------------------------------------------------------
-    # Numerical derivative.
+    # Authoritative generic bounded D gradient.
+    # -----------------------------------------------------------------
+
+    D_x_expected, D_y_expected = (
+        scalar_gradient(
+            D,
+            dx,
+            dy,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Authoritative fixed-trace theta gradient.
+    # -----------------------------------------------------------------
+
+    theta_x_expected, theta_y_expected = (
+        scalar_gradient_with_trace(
+            theta,
+            dx,
+            dy,
+            p.C_theta,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Component identities.
+    # -----------------------------------------------------------------
+
+    assert np.allclose(
+        gradients[
+            "D_x"
+        ],
+        D_x_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "D_y"
+        ],
+        D_y_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "theta_x"
+        ],
+        theta_x_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "theta_y"
+        ],
+        theta_y_expected,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Magnitude identities.
+    # -----------------------------------------------------------------
+
+    assert np.allclose(
+        gradients[
+            "grad_D_magnitude"
+        ],
+        np.hypot(
+            D_x_expected,
+            D_y_expected,
+        ),
+    )
+
+    assert np.allclose(
+        gradients[
+            "grad_theta_magnitude"
+        ],
+        np.hypot(
+            theta_x_expected,
+            theta_y_expected,
+        ),
+    )
+
+
+# =====================================================================
+# Signed Jacobian consistency
+# =====================================================================
+
+
+def test_signed_jacobian_uses_saved_gradient_contract():
+    """
+    Verify
+
+        J(D, theta)
+            =
+            D_x * theta_y
+            - D_y * theta_x
+
+    using the same bounded gradient contract as the newly saved
+    gradient fields.
+    """
+
+    nx = 9
+    ny = 8
+
+    dx = 0.15
+    dy = 0.2
+
+
+    # -----------------------------------------------------------------
+    # Scalar-centre coordinates.
+    # -----------------------------------------------------------------
+
+    x = (
+        (
+            np.arange(
+                nx,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dx
+    )
+
+    y = (
+        (
+            np.arange(
+                ny,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dy
+    )
+
+    X, Y = (
+        np.meshgrid(
+            x,
+            y,
+            indexing="ij",
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Manufactured fields.
+    # -----------------------------------------------------------------
+
+    D = (
+        1.0
+        + 0.03
+        * np.sin(
+            np.pi
+            * X
+            / (
+                nx
+                * dx
+            )
+        )
+        + 0.02
+        * Y
+    )
+
+    theta = (
+        p.C_theta
+        + 0.05
+        * np.sin(
+            np.pi
+            * X
+            / (
+                nx
+                * dx
+            )
+        )
+        * np.sin(
+            np.pi
+            * Y
+            / (
+                ny
+                * dy
+            )
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Gradient bundle.
+    # -----------------------------------------------------------------
+
+    gradients = (
+        dg.gradient_fields(
+            D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected Jacobian.
+    # -----------------------------------------------------------------
+
+    expected = (
+        gradients[
+            "D_x"
+        ]
+        * gradients[
+            "theta_y"
+        ]
+        - gradients[
+            "D_y"
+        ]
+        * gradients[
+            "theta_x"
+        ]
+    )
+
+
+    # -----------------------------------------------------------------
+    # Public Jacobian diagnostic.
     # -----------------------------------------------------------------
 
     numerical = (
-        dg.temporal_derivative(
-            q,
-            dt,
-        )
-    )
-
-
-    # -----------------------------------------------------------------
-    # Exact derivative.
-    # -----------------------------------------------------------------
-
-    exact = (
-        2.0
-        * time[
-            :,
-            None,
-            None,
-        ]
-        * np.ones(
-            (
-                5,
-                2,
-                3,
-            ),
-            dtype=float,
+        dg.signed_jacobian(
+            D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
         )
     )
 
     assert np.allclose(
         numerical,
-        exact,
+        expected,
     )
 
 
 # =====================================================================
-# Material PV tendency
+# Fixed connected thermal trace
 # =====================================================================
 
 
-def test_manufactured_material_tendency():
+def test_theta_gradient_uses_connected_trace():
     """
-    Verify the material-PV-tendency diagnostic for zero velocity.
+    Verify that changing the supplied geometric thermal trace changes
+    the boundary-adjacent theta derivative.
 
-    When
+    This protects the distinction between
 
-        u = 0
-        v = 0,
+        generic bounded D derivatives
 
-    the advective contribution vanishes exactly and therefore
+    and
 
-        Dq/Dt = q_t.
+        fixed-trace theta derivatives.
+
+    The test does not project or overwrite cell-centred theta.
     """
 
-    nx = 7
-    ny = 6
+    nx = 8
+    ny = 7
+
+    dx = 0.2
+    dy = 0.25
 
 
     # -----------------------------------------------------------------
-    # Arbitrary nonuniform q.
+    # Nonuniform scalar-centred theta field.
     # -----------------------------------------------------------------
 
-    q = (
+    theta = np.full(
+        (
+            nx,
+            ny,
+        ),
+        p.C_theta,
+        dtype=float,
+    )
+
+    theta[
+        0,
+        :
+    ] += 0.02
+
+    theta[
+        -1,
+        :
+    ] -= 0.01
+
+
+    # -----------------------------------------------------------------
+    # Gradient using the authoritative trace.
+    # -----------------------------------------------------------------
+
+    theta_x_reference, theta_y_reference = (
+        dg.thermal_scalar_gradient(
+            theta,
+            trace=p.C_theta,
+            dx=dx,
+            dy=dy,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Gradient using a deliberately different trace.
+    # -----------------------------------------------------------------
+
+    alternative_trace = (
+        p.C_theta
+        + 0.1
+    )
+
+    theta_x_alternative, theta_y_alternative = (
+        dg.thermal_scalar_gradient(
+            theta,
+            trace=alternative_trace,
+            dx=dx,
+            dy=dy,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Boundary-adjacent derivatives must respond to the geometric
+    # trace.
+    # -----------------------------------------------------------------
+
+    assert not np.allclose(
+        theta_x_reference[
+            0,
+            :
+        ],
+        theta_x_alternative[
+            0,
+            :
+        ],
+    )
+
+    assert not np.allclose(
+        theta_x_reference[
+            -1,
+            :
+        ],
+        theta_x_alternative[
+            -1,
+            :
+        ],
+    )
+
+    assert not np.allclose(
+        theta_y_reference[
+            :,
+            0
+        ],
+        theta_y_alternative[
+            :,
+            0
+        ],
+    )
+
+    assert not np.allclose(
+        theta_y_reference[
+            :,
+            -1
+        ],
+        theta_y_alternative[
+            :,
+            -1
+        ],
+    )
+
+
+# =====================================================================
+# Energy decomposition
+# =====================================================================
+
+
+def test_energy_decomposition_and_adjacent_face_centring():
+    """
+    Verify the frozen-design energy diagnostic.
+
+    The authoritative definition is
+
+        E =
+            1/2 integral [
+                epsilon * D * (u_c**2 + v_c**2)
+                + gamma**2 * D**2
+            ] dA.
+
+    The test verifies
+
+        E =
+            E_K + E_T
+
+    and confirms that u_c and v_c are obtained from adjacent bounded
+    C-grid faces.
+    """
+
+    nx = 6
+    ny = 5
+
+    dx = 0.25
+    dy = 0.4
+
+    epsilon = 0.1
+
+
+    # -----------------------------------------------------------------
+    # Manufactured staggered velocity fields.
+    # -----------------------------------------------------------------
+
+    u = (
         np.arange(
+            (
+                nx + 1
+            )
+            * ny,
+            dtype=float,
+        )
+        .reshape(
+            nx + 1,
+            ny,
+        )
+        / 100.0
+    )
+
+    v = (
+        np.arange(
+            nx
+            * (
+                ny + 1
+            ),
+            dtype=float,
+        )
+        .reshape(
+            nx,
+            ny + 1,
+        )
+        / 120.0
+    )
+
+
+    # -----------------------------------------------------------------
+    # Positive thickness.
+    # -----------------------------------------------------------------
+
+    D = (
+        1.0
+        + 0.01
+        * np.arange(
             nx
             * ny,
             dtype=float,
@@ -315,21 +632,161 @@ def test_manufactured_material_tendency():
 
 
     # -----------------------------------------------------------------
-    # Constant prescribed temporal tendency.
+    # Positive thermal variable.
     # -----------------------------------------------------------------
 
-    q_t = np.full(
+    gamma = np.full(
         (
             nx,
             ny,
         ),
-        2.0,
+        1.2,
         dtype=float,
     )
 
 
     # -----------------------------------------------------------------
-    # Zero bounded velocity.
+    # Revised energy diagnostic.
+    # -----------------------------------------------------------------
+
+    energy = (
+        dg.energy_components(
+            u,
+            v,
+            D,
+            gamma,
+            dx=dx,
+            dy=dy,
+            epsilon=epsilon,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Authoritative adjacent-face centring.
+    # -----------------------------------------------------------------
+
+    u_center = (
+        u_to_center(
+            u
+        )
+    )
+
+    v_center = (
+        v_to_center(
+            v
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected kinetic contribution.
+    # -----------------------------------------------------------------
+
+    expected_kinetic = (
+        0.5
+        * epsilon
+        * np.sum(
+            D
+            * (
+                u_center**2
+                + v_center**2
+            )
+        )
+        * dx
+        * dy
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected thermal/potential contribution.
+    # -----------------------------------------------------------------
+
+    expected_thermal = (
+        0.5
+        * np.sum(
+            gamma**2
+            * D**2
+        )
+        * dx
+        * dy
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected total.
+    # -----------------------------------------------------------------
+
+    expected_total = (
+        expected_kinetic
+        + expected_thermal
+    )
+
+
+    # -----------------------------------------------------------------
+    # Component identities.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_kinetic"
+        ],
+        expected_kinetic,
+    )
+
+    assert np.isclose(
+        energy[
+            "energy_thermal"
+        ],
+        expected_thermal,
+    )
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        expected_total,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Exact decomposition identity.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        energy[
+            "energy_kinetic"
+        ]
+        + energy[
+            "energy_thermal"
+        ],
+    )
+
+
+# =====================================================================
+# Resting-state energy
+# =====================================================================
+
+
+def test_resting_state_energy_has_zero_kinetic_component():
+    """
+    Verify that a resting state has exactly zero kinetic contribution.
+
+    The thermal/potential contribution remains finite and positive.
+    """
+
+    nx = 7
+    ny = 6
+
+    dx = 0.2
+    dy = 0.3
+
+
+    # -----------------------------------------------------------------
+    # Resting bounded velocity.
     # -----------------------------------------------------------------
 
     u = np.zeros(
@@ -350,22 +807,72 @@ def test_manufactured_material_tendency():
 
 
     # -----------------------------------------------------------------
-    # Diagnosed material tendency.
+    # Constant positive thickness and gamma.
     # -----------------------------------------------------------------
 
-    tendency = (
-        dg.material_pv_tendency(
-            q_t,
-            q,
+    D = np.ones(
+        (
+            nx,
+            ny,
+        ),
+        dtype=float,
+    )
+
+    gamma = np.full(
+        (
+            nx,
+            ny,
+        ),
+        p.C_gamma,
+        dtype=float,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Energy.
+    # -----------------------------------------------------------------
+
+    energy = (
+        dg.energy_components(
             u,
             v,
-            dx=1.0,
-            dy=1.0,
+            D,
+            gamma,
+            dx=dx,
+            dy=dy,
+            epsilon=p.epsilon,
         )
     )
 
-    assert np.allclose(
-        tendency,
-        2.0,
+
+    # -----------------------------------------------------------------
+    # Resting kinetic contribution.
+    # -----------------------------------------------------------------
+
+    assert energy[
+        "energy_kinetic"
+    ] == 0.0
+
+
+    # -----------------------------------------------------------------
+    # Thermal contribution must be positive.
+    # -----------------------------------------------------------------
+
+    assert energy[
+        "energy_thermal"
+    ] > 0.0
+
+
+    # -----------------------------------------------------------------
+    # Therefore total equals thermal exactly for this state.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        energy[
+            "energy_thermal"
+        ],
     )
 

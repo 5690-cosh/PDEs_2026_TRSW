@@ -1,663 +1,760 @@
-# Solid-Wall Thermal Rotating Shallow-Water Model
+README_visualisation_update.md
+# Solid-Wall TRSW Visualisation Update
 
-This package implements the frozen **two-dimensional, single-layer, flat-bottom thermal rotating shallow-water (TRSW) model in a closed rectangular basin** using a bounded Arakawa C-grid.
+This update extends the visualisation, diagnostic, and NetCDF-output
+capabilities of the bounded solid-wall Thermal Rotating Shallow-Water
+(TRSW) model.
 
-The implementation follows the superseding solid-wall numerical-design specification. The periodic implementation was used only as a structural reference.
+The frozen solid-wall problem setup and numerical-design specification
+remains authoritative.
 
----
+The update does **not** change:
 
-## 1. Model variables
+- the governing TRSW equations;
+- the prognostic variables;
+- the bounded Arakawa C-grid;
+- the solid-wall boundary conditions;
+- the fixed connected thermal trace;
+- the RK4 time integrator;
+- the conservative thickness transport;
+- the momentum discretisation;
+- the frozen independent pre-implementation benchmark.
 
-The prognostic variables are
+The changes are restricted to:
 
-\[
-(u,v,\xi,\gamma),
-\]
-
-with total active-layer thickness
-
-\[
-D = D_{\mathrm{ref}}+\xi.
-\]
-
-The thermal variables are diagnosed from
-
-\[
-\theta=\gamma^2,
-\]
-
-and
-
-\[
-\theta_\rho = Fr^2\theta.
-\]
-
-The diagnosed active-layer density is
-
-\[
-\rho
-=
-\rho_{\mathrm{ref}}
-\left(1-\theta_\rho\right).
-\]
-
-Potential vorticity is
-
-\[
-q
-=
-\frac{f_0+\epsilon\zeta}{D},
-\]
-
-where
-
-\[
-\zeta=v_x-u_y.
-\]
-
-The theoretical TRSW PV source is
-
-\[
-\frac{J(D,\theta)}{2D},
-\]
-
-with
-
-\[
-J(D,\theta)
-=
-D_x\theta_y-D_y\theta_x.
-\]
+- additional diagnostics;
+- additional saved NetCDF fields;
+- additional visualisation modes;
+- implementation-dependent tests for those additions.
 
 ---
 
-## 2. Numerical grid
+# 1. Revised files
 
-The model uses a **bounded Arakawa C-grid**.
-
-Scalar variables such as
-
-- `xi`
-- `gamma`
-- `D`
-- `theta`
-- `q`
-
-are stored at cell centres with shape
+The visualisation update changes the following Python modules:
 
 ```text
-(nx, ny)
-
-
-The zonal velocity u is stored on vertical faces with shape
-
-(nx + 1, ny)
-
-
-and therefore explicitly includes the west and east physical walls.
-
-The meridional velocity v is stored on horizontal faces with shape
-
-(nx, ny + 1)
-
-
-and explicitly includes the south and north physical walls.
-
-Native relative vorticity is evaluated at geometric corners with shape
-
-(nx + 1, ny + 1)
-
-
-before being averaged to scalar centres.
-
-No periodic wrapping is used.
-
-3. Solid-wall boundary condition
-
-The physical velocity boundary condition is impermeability:
-
-n^⋅u=0.\widehat{\mathbf n}\cdot\mathbf u=0.
-
-Therefore
-
-u=0u=0
-
-on the west and east walls, and
-
-v=0v=0
-
-on the south and north walls.
-
-The corresponding wall-normal velocity tendencies are also exactly zero.
-
-These constraints are imposed:
-
-before every RK4 right-hand-side evaluation;
-at every intermediate RK4 stage;
-after the final RK4 combination.
-
-Tangential velocity remains dynamically active.
-
-The model therefore does not impose a no-slip condition.
-
-A central interpretation of the implementation is
-
-zero wall-normal velocity≠zero wall-normal force\boxed{ \text{zero wall-normal velocity} \neq \text{zero wall-normal force} }
-
-and
-
-zero wall-normal velocity≠zero wall-normal buoyancy gradient.\boxed{ \text{zero wall-normal velocity} \neq \text{zero wall-normal buoyancy gradient}. }
-
-The solid wall supplies the reaction required to maintain impermeability.
-
-4. Thermal boundary treatment
-
-The model uses one fixed connected geometric thermal trace
-
-C_theta
-
-
-with
-
-C_gamma = sqrt(C_theta)
-
-
-and
-
-Cγ2=Cθ.C_\gamma^2=C_\theta.
-
-The trace is supplied only to wall-aware thermal derivative operators.
-
-The cell-centred prognostic gamma field is not projected or overwritten at RK4 stages.
-
-Consequently, the implementation permits nonzero physical wall-normal thermal gradients.
-
-In particular,
-
-∂nθ\partial_n\theta
-
-is not forced to zero.
-
-This is required because the scientific diagnostics depend on the interaction between
-
-∇D\nabla D
-
-and
-
-∇θ.\nabla\theta.
-5. Momentum discretization
-
-The nonlinear momentum-advection terms retain the governing-equation form
-
-uux+vuyuu_x+vu_y
-
-and
-
-uvx+vvy.uv_x+vv_y.
-
-Only dynamically active momentum faces are evolved.
-
-u_x
-
-Second-order centred face-to-face differences are used at active u faces.
-
-The exact wall value
-
-u = 0
-
-
-enters the stencil adjacent to the west and east walls.
-
-u_y
-
-Second-order centred differences are used internally.
-
-Second-order one-sided differences are used at the first and last y rows.
-
-v_y
-
-Second-order centred face-to-face differences are used at active v faces.
-
-The exact wall value
-
-v = 0
-
-
-enters the stencil adjacent to the south and north walls.
-
-v_x
-
-Second-order centred differences are used internally.
-
-Second-order one-sided differences are used at the first and last x columns.
-
-No opposite-wall data are used.
-
-6. Cross-velocity interpolation and Coriolis terms
-
-At dynamically active u faces, v is obtained using the ordinary four-point bilinear C-grid average.
-
-At dynamically active v faces, u is obtained using the corresponding four-point average.
-
-The Coriolis terms remain
-
-−f0v-f_0v
-
-and
-
-+f0u.+f_0u.
-
-No extrapolated cross velocity is required at constrained wall-normal momentum faces because those momentum equations are not evolved.
-
-7. Thermal-pressure force
-
-The thermal-pressure force is
-
-γ∇(Dγ).\gamma\nabla(D\gamma).
-
-At active u faces,
-
-γu=γL+γR2,\gamma^u = \frac{\gamma_L+\gamma_R}{2},
-
-and
-
-(Dγ)x=(Dγ)R−(Dγ)LΔx.(D\gamma)_x = \frac{(D\gamma)_R-(D\gamma)_L}{\Delta x}.
-
-The corresponding force is
-
-γu(Dγ)x.\gamma^u(D\gamma)_x.
-
-The analogous construction is used at active v faces.
-
-Numerical zeros at constrained wall-normal momentum locations are unused placeholders.
-
-They must not be interpreted as physical statements that
-
-∂n(Dγ)=0,\partial_n(D\gamma)=0, ∂nγ=0,\partial_n\gamma=0,
-
-or
-
-∂nθ=0.\partial_n\theta=0.
-8. Conservative thickness transport
-
-Face thicknesses use arithmetic averages.
-
-At u faces,
-
-Du=DL+DR2,D^u = \frac{D_L+D_R}{2},
-
-and at v faces,
-
-Dv=DS+DN2.D^v = \frac{D_S+D_N}{2}.
-
-The shared mass fluxes are
-
-Fx=DuuF^x=D^u u
-
-and
-
-Fy=Dvv.F^y=D^v v.
-
-Each interior face flux is constructed once and shared by the two adjacent scalar cells.
-
-At physical walls,
-
-Fx=0F^x=0
-
-on west/east and
-
-Fy=0F^y=0
-
-on south/north.
-
-This gives the discrete telescoping mass identity.
-
-9. Thermal evolution
-
-The prognostic thermal variable satisfies material advection:
-
-γt+uγx+vγy=0.\gamma_t + u\gamma_x + v\gamma_y = 0.
-
-Velocity is interpolated to scalar centres using adjacent bounded faces.
-
-The gamma gradient uses the fixed connected geometric trace.
-
-No stagewise projection of gamma is performed.
-
-10. Relative vorticity
-
-Native relative vorticity is
-
-ζ=vx−uy.\zeta=v_x-u_y.
-
-It is first evaluated at geometric C-grid corners.
-
-Interior corners use the natural centred staggered curl.
-
-Physical boundary corners use second-order one-sided half-cell formulas based exclusively on same-side interior data.
-
-No opposite-wall values are used.
-
-Scalar-centred relative vorticity is then obtained from
-
-ζi,jc=14(ζi,j+ζi+1,j+ζi,j+1+ζi+1,j+1).\zeta^c_{i,j} = \frac14 \left( \zeta_{i,j} + \zeta_{i+1,j} + \zeta_{i,j+1} + \zeta_{i+1,j+1} \right).
-11. Time integration
-
-The model uses classical four-stage RK4.
-
-At every RK4 stage:
-
-wall-normal velocity values are exactly zero;
-wall-normal velocity tendencies are exactly zero;
-tangential velocity remains dynamically active;
-cell-centred gamma is not projected;
-the fixed thermal trace is used only by wall-aware thermal stencils;
-wall-normal mass flux is exactly zero.
-
-The impermeability constraint is imposed again after the final RK4 combination.
-
-12. Initial conditions
-
-The initial velocity is
-
-u=v=0.u=v=0.
-
-The free-surface displacement is a Gaussian perturbation.
-
-The initial physical relative-density contrast uses a wall-compatible sine-product field:
-
-θρ,0=θρ,ref+Aρsin⁡(π(x−xmin⁡)Lx)sin⁡(π(y−ymin⁡)Ly).\theta_{\rho,0} = \theta_{\rho,\mathrm{ref}} + A_\rho \sin\left( \frac{\pi(x-x_{\min})}{L_x} \right) \sin\left( \frac{\pi(y-y_{\min})}{L_y} \right).
-
-The prognostic thermal field is initialized directly from
-
-γ0=θρ,0Fr.\gamma_0 = \frac{\sqrt{\theta_{\rho,0}}}{Fr}.
-
-The implementation checks
-
-D>0,D>0, γ≥0,\gamma\ge0,
-
-and
-
-0≤θρ<1.0\le\theta_\rho<1.
-13. Package structure
-parameters.py
-initializer.py
-solid_wall_operators.py
-trsw_rk4.py
 diagnostics.py
 saver.py
-main.py
 visualise.py
 
-test_solid_wall_adapter.py
-test_solver.py
-test_diagnostics.py
-test_netcdf.py
+
+and adds the following implementation-dependent tests:
+
+test_diagnostics_visualisation.py
+test_netcdf_visualisation.py
+test_visualise.py
+
+
+The following frozen independent benchmark files must remain unchanged:
 
 test_solid_wall_operators.py
 test_solid_wall_preimplementation_validation.py
 
+
+The core model modules are also unchanged by this update:
+
 parameters.py
-
-Defines:
-
-physical parameters;
-numerical parameters;
-bounded coordinates;
-staggered history arrays;
-fixed thermal traces;
-diagnostic tolerances;
-output filename.
 initializer.py
-
-Constructs:
-
-zero initial velocity;
-Gaussian free-surface displacement;
-wall-compatible thermal field;
-initial admissibility checks.
 solid_wall_operators.py
-
-Contains the bounded spatial operators:
-
-generic scalar gradients;
-fixed-trace thermal gradients;
-scalar-to-face interpolation;
-face-to-centre interpolation;
-four-point cross-velocity interpolation;
-bounded velocity derivatives;
-impermeability enforcement;
-conservative flux divergence;
-native corner vorticity;
-corner-to-centre reconstruction;
-Jacobian;
-gradient-misalignment angle;
-PV helpers;
-material scalar advection.
 trsw_rk4.py
-
-Contains:
-
-TRSW right-hand side;
-bounded momentum advection;
-Coriolis terms;
-thermal-pressure force;
-conservative thickness tendency;
-material gamma tendency;
-RK4 stage constraints;
-completed-step admissibility checks.
-diagnostics.py
-
-Contains:
-
-thermodynamic diagnostics;
-total thickness;
-signed Jacobian;
-gradient-misalignment angle;
-relative vorticity;
-total vorticity;
-potential vorticity;
-theoretical PV source;
-saved-time derivatives;
-material PV tendency;
-scalar diagnostic metrics.
-saver.py
-
-Writes staggered NetCDF output and performs the two-pass PV-budget diagnostic calculation.
-
 main.py
 
-Initializes, integrates, monitors, and saves the model.
+2. New gradient diagnostics
 
-visualise.py
+The revised diagnostics save the components and magnitudes of the total-thickness and model-buoyancy gradients.
 
-Provides command-line visualization of:
+The new fields are:
 
-scalar fields;
-velocity magnitude;
-thickness/buoyancy interaction diagnostics;
-PV-budget diagnostics;
-scalar diagnostic time series.
-14. NetCDF layout
+D_x
+D_y
+grad_D_magnitude
 
-The output file is
-
-trsw_cgrid_solid_wall.nc
+theta_x
+theta_y
+grad_theta_magnitude
 
 
-The principal dimensions are
+All six fields are scalar-centred and are stored in NetCDF as
 
-x
-y
-x_u
-y_v
-time
+(time, y, x)
+
+2.1 Total-thickness gradient
+
+Total thickness remains
+
+D=Dref+ξ.D = D_{\mathrm{ref}} + \xi.
+
+The saved gradient components are
+
+Dx=∂D∂x,D_x = \frac{\partial D}{\partial x},
+
+and
+
+Dy=∂D∂y.D_y = \frac{\partial D}{\partial y}.
+
+The magnitude is
+
+∣∇D∣=Dx2+Dy2.|\nabla D| = \sqrt{ D_x^2 + D_y^2 }.
+
+The thickness gradient uses the generic bounded scalar-gradient operator.
+
+No artificial scalar boundary trace is introduced for DD.
+
+2.2 Thermal gradient
+
+The model buoyancy remains
+
+θ=γ2.\theta = \gamma^2.
+
+The saved thermal-gradient components are
+
+θx=∂θ∂x,\theta_x = \frac{\partial\theta}{\partial x},
+
+and
+
+θy=∂θ∂y.\theta_y = \frac{\partial\theta}{\partial y}.
+
+The magnitude is
+
+∣∇θ∣=θx2+θy2.|\nabla\theta| = \sqrt{ \theta_x^2 + \theta_y^2 }.
+
+Unlike DD, the thermal field uses the frozen connected geometric boundary trace
+
+θ∣∂Ω=Cθ.\theta|_{\partial\Omega} = C_\theta.
+
+Therefore the thermal gradient is evaluated using the fixed-trace bounded operator.
+
+The cell-centred prognostic field gamma is not projected or overwritten.
+
+3. Thickness-buoyancy Jacobian
+
+The signed Jacobian remains
+
+J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
+
+The revised diagnostics calculate this quantity from the same saved gradient components used for
+
+D_x
+D_y
+theta_x
+theta_y
 
 
-Velocity is stored as
+so that the saved gradient fields and saved Jacobian remain numerically consistent.
+
+The theoretical TRSW PV source remains
+
+Sq=J(D,θ)2D.S_q = \frac{J(D,\theta)}{2D}.
+4. New energy diagnostics
+
+The update implements the frozen-design energy diagnostic
+
+E=12∫Ω[ϵD(uc2+vc2)+γ2D2] dA.E = \frac12 \int_\Omega \left[ \epsilon D \left( u_c^2 + v_c^2 \right) + \gamma^2D^2 \right] \,dA.
+
+The energy is separated into two contributions.
+
+4.1 Kinetic contribution
+EK=12∫ΩϵD(uc2+vc2) dA.E_K = \frac12 \int_\Omega \epsilon D \left( u_c^2 + v_c^2 \right) \,dA.
+
+The saved NetCDF variable is
+
+energy_kinetic
+
+4.2 Thermal/potential contribution
+ET=12∫Ωγ2D2 dA.E_T = \frac12 \int_\Omega \gamma^2D^2 \,dA.
+
+The saved NetCDF variable is
+
+energy_thermal
+
+4.3 Total energy
+
+The total diagnostic is
+
+E=EK+ET.E = E_K + E_T.
+
+The saved NetCDF variable is
+
+energy_total
+
+
+The three energy variables are stored as scalar time series:
+
+energy_kinetic(time)
+energy_thermal(time)
+energy_total(time)
+
+
+The implementation does not claim exact discrete energy conservation.
+
+Energy is used as a numerical and physical diagnostic.
+
+5. Scalar-centred velocity used by diagnostics
+
+The model velocity remains stored on the bounded Arakawa C-grid.
+
+The zonal velocity is stored as
 
 u(time, y, x_u)
+
+
+and the meridional velocity as
+
 v(time, y_v, x)
 
 
-while scalar fields are stored as
+For energy and circulation visualisation, velocity is reconstructed at scalar centres using adjacent bounded faces.
 
-field(time, y, x)
+For uu,
+
+uc=12(uW+uE).u_c = \frac12 \left( u_W + u_E \right).
+
+For vv,
+
+vc=12(vS+vN).v_c = \frac12 \left( v_S + v_N \right).
+
+No periodic roll or opposite-wall interpolation is used.
+
+6. Revised NetCDF output
+
+The existing staggered NetCDF layout is preserved.
+
+Prognostic variables
+u(time, y, x_u)
+v(time, y_v, x)
+
+xi(time, y, x)
+gamma(time, y, x)
+
+Existing scalar diagnostics
+D
+theta
+theta_rho
+rho
+
+misalignment_angle
+signed_jacobian
+
+relative_vorticity
+total_vorticity
+potential_vorticity
+
+pv_source
+material_pv_tendency
+pv_budget_residual
+
+New scalar gradient diagnostics
+D_x
+D_y
+grad_D_magnitude
+
+theta_x
+theta_y
+grad_theta_magnitude
 
 
-This preserves the bounded C-grid staggering in the saved data.
+These use
 
-15. Installation
-
-The implementation requires Python 3 and the following packages:
-
-python -m pip install numpy netCDF4 matplotlib pytest pillow
-
-16. Running the tests
-
-Run the implementation-dependent tests with
-
-pytest -q \
-    test_solid_wall_adapter.py \
-    test_solver.py \
-    test_diagnostics.py \
-    test_netcdf.py
+(time, y, x)
 
 
-The frozen independent pre-implementation benchmark should also be run unchanged:
+dimensions.
 
-pytest -q \
-    test_solid_wall_operators.py \
-    test_solid_wall_preimplementation_validation.py
+Existing scalar diagnostic time series
+signed_jacobian_rms
+vorticity_rms
+vorticity_max_abs
+enstrophy
+
+pv_source_rms
+material_pv_tendency_rms
+pv_budget_residual_rms
+
+New energy time series
+energy_kinetic
+energy_thermal
+energy_total
 
 
-To run all tests in the directory:
+These use
 
-pytest -q
-
-
-The validated implementation package passed
-
-32 passed
+(time,)
 
 
-across the frozen independent benchmark and the implementation-dependent tests.
+dimensions.
 
-17. Running the model
+7. Important requirement after installing the update
 
-Run
+Existing NetCDF files created by the older saver.py do not contain the new gradient and energy variables.
+
+After replacing
+
+diagnostics.py
+saver.py
+visualise.py
+
+
+rerun the model:
 
 python main.py
 
 
-The model will:
+This regenerates
 
-initialize the bounded state;
-print the initial diagnostic summary;
-integrate using classical RK4;
-monitor mass, admissibility, and wall-normal velocity;
-save the complete history and diagnostics to
 trsw_cgrid_solid_wall.nc
 
-18. Visualisation
 
-Animate the free-surface displacement:
+with the new diagnostics.
+
+8. Existing visualisation modes
+
+The following modes remain available.
+
+8.1 Scalar field animation
+
+Example:
 
 python visualise.py --mode scalar --field xi
 
 
-Animate total thickness:
+Other examples:
 
 python visualise.py --mode scalar --field D
 
-
-Animate model buoyancy:
-
 python visualise.py --mode scalar --field theta
 
+python visualise.py --mode scalar --field relative_vorticity
 
-Animate the signed thickness-buoyancy Jacobian:
-
-python visualise.py --mode scalar --field signed_jacobian
+python visualise.py --mode scalar --field potential_vorticity
 
 
-Animate scalar-centred velocity magnitude:
+The newly saved gradient fields can also be displayed:
 
+python visualise.py --mode scalar --field D_x
+
+python visualise.py --mode scalar --field D_y
+
+python visualise.py --mode scalar --field grad_D_magnitude
+
+python visualise.py --mode scalar --field theta_x
+
+python visualise.py --mode scalar --field theta_y
+
+python visualise.py --mode scalar --field grad_theta_magnitude
+
+8.2 Velocity magnitude
 python visualise.py --mode speed
 
 
-Display the principal forcing/interaction diagnostics:
+The speed is calculated from scalar-centred bounded velocities:
 
+∣u∣=uc2+vc2.|\mathbf u| = \sqrt{ u_c^2 + v_c^2 }.
+8.3 Forcing-response diagnostics
 python visualise.py --mode forcing
 
 
-Display the PV-budget diagnostics:
+This displays:
 
+misalignment_angle
+signed_jacobian
+relative_vorticity
+potential_vorticity
+
+
+This mode is useful for examining the sequence
+
+∇D,∇θ→J(D,θ)→PV generation→vorticity/circulation.\nabla D,\nabla\theta \rightarrow J(D,\theta) \rightarrow \text{PV generation} \rightarrow \text{vorticity/circulation}.
+8.4 PV-budget diagnostics
 python visualise.py --mode pvbudget
 
 
-Plot scalar diagnostic time series:
+This displays:
 
+pv_source
+material_pv_tendency
+pv_budget_residual
+
+
+The theoretical source and diagnosed material tendency use a comparable signed colour scale.
+
+8.5 Diagnostic time series
 python visualise.py --mode timeseries
 
 
-Save an animation:
+The revised time-series figure includes:
+
+Jacobian RMS;
+PV-source RMS;
+material-PV-tendency RMS;
+PV-budget-residual RMS;
+vorticity RMS;
+maximum absolute vorticity;
+enstrophy;
+kinetic energy;
+thermal/potential energy;
+total energy.
+9. New 3-D surface mode
+
+Standalone animated 3-D surfaces are now available.
+
+The approved fields are:
+
+xi
+D
+theta
+
+
+No other fields are accepted by surface mode.
+
+9.1 Free-surface displacement
+python visualise.py --mode surface --field xi
+
+
+This displays
+
+ξ(x,y,t).\xi(x,y,t).
+9.2 Total thickness
+python visualise.py --mode surface --field D
+
+
+This displays
+
+D(x,y,t).D(x,y,t).
+9.3 Model buoyancy
+python visualise.py --mode surface --field theta
+
+
+This displays
+
+θ(x,y,t).\theta(x,y,t).
+
+The 3-D surface is intentionally standalone.
+
+The Jacobian is not placed beneath the surface.
+
+10. New signed Jacobian mode
+
+A dedicated two-dimensional signed Jacobian animation is available:
+
+python visualise.py --mode jacobian
+
+
+This displays
+
+J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
+
+The colour scale is:
+
+diverging;
+symmetric about zero;
+centred exactly at zero.
+
+This makes positive and negative thickness-buoyancy interactions directly comparable.
+
+11. New circulation/quiver mode
+
+The revised visualiser can display scalar-centred velocity vectors over a selected scalar background.
+
+The approved backgrounds are:
+
+xi
+D
+relative_vorticity
+
+11.1 Velocity over free-surface displacement
+python visualise.py --mode quiver --field xi
+
+11.2 Velocity over total thickness
+python visualise.py --mode quiver --field D
+
+11.3 Velocity over relative vorticity
+python visualise.py \
+    --mode quiver \
+    --field relative_vorticity
+
+
+The arrows represent
+
+(uc,vc).(u_c,v_c).
+
+They are reconstructed only from adjacent bounded C-grid faces.
+
+11.4 Control arrow density
+
+Use
+
+--arrow-stride
+
+
+to reduce the number of arrows.
+
+For example:
 
 python visualise.py \
-    --mode scalar \
-    --field signed_jacobian \
-    --save jacobian.gif \
+    --mode quiver \
+    --field relative_vorticity \
+    --arrow-stride 6
+
+
+A larger value produces fewer arrows.
+
+12. New energy mode
+
+Plot the three frozen-design energy diagnostics with:
+
+python visualise.py --mode energy
+
+
+The figure contains:
+
+energy_kinetic
+energy_thermal
+energy_total
+
+
+corresponding to
+
+EK,ET,EK+ET.E_K, \qquad E_T, \qquad E_K+E_T.
+
+This mode is intended for examining energy behaviour and drift during numerical-validation studies.
+
+13. Animation stride
+
+Long simulations may contain many saved records.
+
+Use
+
+--stride
+
+
+to display only every nn-th saved record.
+
+For example:
+
+python visualise.py \
+    --mode jacobian \
+    --stride 10
+
+
+The final saved record is retained even when it does not fall exactly on the requested stride.
+
+14. Saving animations
+GIF
+
+Example:
+
+python visualise.py \
+    --mode surface \
+    --field xi \
+    --save xi_surface.gif \
     --no-show
 
-19. Validation status
 
-The implementation-dependent validation covers:
+GIF output requires Pillow.
 
-syntax and imports;
-bounded fixed-trace derivatives;
-absence of opposite-wall contamination;
-exact impermeability;
-exact zero wall-normal momentum tendencies;
-four-point active-face cross-velocity interpolation;
-conservative mass-flux telescoping;
-no mutation or projection of gamma;
-bounded corner-vorticity convergence;
-epsilon-weighted PV;
-theoretical PV-source identity;
-RK4 wall constraints;
-diagnostic identities;
-staggered NetCDF dimensions;
-NetCDF diagnostic round trips;
-short-run positivity and finiteness;
-short-run exact mass conservation.
+Install it with:
 
-The short smoke integration produced:
+python -m pip install pillow
 
-minimum D                     0.9926019852534294
-minimum gamma                 1.0010204571179306
-absolute mass drift           0.0
-maximum west/east u error     0.0
-maximum south/north v error   0.0
+MP4
 
-20. Validation still requiring production studies
+Example:
 
-The following are intentionally not claimed to be established by the unit-test suite:
+python visualise.py \
+    --mode quiver \
+    --field relative_vorticity \
+    --save circulation.mp4 \
+    --no-show
 
-full spatial grid convergence;
+
+MP4 output requires FFmpeg.
+
+If FFmpeg is unavailable, use GIF output instead.
+
+15. Saving static energy and time-series figures
+
+The energy and timeseries modes produce static figures rather than animations.
+
+For example:
+
+python visualise.py \
+    --mode energy \
+    --save energy.png \
+    --no-show
+
+
+and
+
+python visualise.py \
+    --mode timeseries \
+    --save diagnostics.png \
+    --no-show
+
+16. Recommended visualisation workflow
+
+For a new scientific experiment, a useful sequence is:
+
+Step 1 — inspect the free surface
+python visualise.py --mode surface --field xi
+
+
+and
+
+python visualise.py --mode scalar --field xi
+
+Step 2 — inspect total thickness
+python visualise.py --mode surface --field D
+
+
+and
+
+python visualise.py --mode scalar --field grad_D_magnitude
+
+Step 3 — inspect buoyancy
+python visualise.py --mode surface --field theta
+
+
+and
+
+python visualise.py --mode scalar --field grad_theta_magnitude
+
+Step 4 — inspect thickness-buoyancy interaction
+python visualise.py --mode jacobian
+
+
+and
+
+python visualise.py --mode forcing
+
+Step 5 — inspect circulation
+python visualise.py \
+    --mode quiver \
+    --field relative_vorticity
+
+
+and
+
+python visualise.py --mode speed
+
+Step 6 — inspect the PV budget
+python visualise.py --mode pvbudget
+
+Step 7 — inspect energy behaviour
+python visualise.py --mode energy
+
+Step 8 — inspect complete scalar diagnostics
+python visualise.py --mode timeseries
+
+17. Scientific interpretation
+
+The principal scientific chain remains
+
+ξ→D→∇D,\xi \rightarrow D \rightarrow \nabla D,
+
+together with
+
+θ→∇θ.\theta \rightarrow \nabla\theta.
+
+Their interaction is measured by
+
+J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
+
+The theoretical PV source is
+
+Sq=J(D,θ)2D.S_q = \frac{J(D,\theta)}{2D}.
+
+The resulting dynamical response can then be examined through:
+
+material PV tendency;
+PV-budget residual;
+relative vorticity;
+velocity magnitude;
+velocity vectors;
+enstrophy;
+energy behaviour.
+
+The new visualisation modes are intended to make this chain easier to inspect without changing the underlying model.
+
+18. Verification
+
+After installing the revised modules, run:
+
+python -m pytest -q \
+    test_diagnostics_visualisation.py \
+    test_netcdf_visualisation.py \
+    test_visualise.py
+
+
+Then run the complete project test suite:
+
+python -m pytest -q
+
+
+The frozen independent benchmark files must remain unchanged.
+
+19. What the new tests verify
+test_diagnostics_visualisation.py
+
+Checks:
+
+generic bounded DD gradients;
+fixed-trace bounded θ\theta gradients;
+gradient-magnitude identities;
+Jacobian consistency;
+connected thermal-trace behaviour;
+adjacent-face velocity centring;
+kinetic-energy definition;
+thermal/potential-energy definition;
+total-energy decomposition;
+zero kinetic energy for a resting state.
+test_netcdf_visualisation.py
+
+Checks:
+
+staggered NetCDF dimensions remain unchanged;
+new gradient fields exist;
+gradient fields use (time,y,x);
+energy fields exist;
+energy fields use (time,);
+gradient identities survive the NetCDF round trip;
+energy decomposition survives the NetCDF round trip;
+gradient metadata records the correct bounded operators;
+energy metadata records the frozen definition;
+no periodic wrapping is introduced;
+the connected thermal-trace treatment remains documented.
+test_visualise.py
+
+Checks:
+
+3-D surface mode accepts only xi, D, and theta;
+quiver mode accepts only xi, D, and relative_vorticity;
+scalar-centred velocities use adjacent bounded faces;
+opposite-wall values cannot contaminate local velocity centring;
+the signed Jacobian uses a zero-centred diverging colour scale;
+malformed staggered velocity arrays are rejected.
+20. Verification before scientific interpretation
+
+Passing the unit tests does not by itself establish production-quality numerical convergence.
+
+Before interpreting a parameter experiment scientifically, also check:
+
+exact wall-normal impermeability;
+mass conservation;
+positivity of DD;
+non-negativity and finiteness of γ\gamma;
+spatial grid convergence;
 timestep convergence;
-long-duration numerical stability;
-long-duration positivity;
-energy behaviour and energy drift;
-quantitative PV-budget convergence;
-sensitivity to resolution;
-sensitivity to timestep;
-sensitivity to initial-condition amplitude.
+saved-output convergence for qtq_t;
+PV-budget residual convergence;
+energy drift;
+sensitivity to resolution and timestep.
 
-These are post-implementation numerical-validation studies rather than unresolved design decisions.
+The energy diagnostic is particularly useful for item 9, but the current centred/RK4 discretisation is not claimed to conserve energy exactly.
 
-21. Frozen implementation rules
+21. Frozen implementation rules remain unchanged
 
-The implementation must not silently introduce:
+This visualisation update must not be interpreted as permission to introduce:
 
 periodic wrapping;
 opposite-wall stencil data;
@@ -665,10 +762,9 @@ no-slip boundary conditions;
 zero-normal thermal-gradient conditions;
 stagewise projection of cell-centred gamma;
 additional physical forcing terms;
+additional energy terms;
 extrapolated cross velocity at constrained wall-normal momentum faces;
 reinterpretation of numerical wall placeholders as physical gradients.
 
-The superseding solid-wall design specification remains the authoritative mathematical and numerical source of truth.
+The frozen solid-wall TRSW design remains the authoritative mathematical and numerical specification.
 
-
-**File:** `README.md`

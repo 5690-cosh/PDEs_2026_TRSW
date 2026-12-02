@@ -1,34 +1,74 @@
 """
-Two-pass NetCDF writer for the bounded solid-wall TRSW model.
+NetCDF output for the bounded solid-wall TRSW model.
 
-Internal history ordering
--------------------------
-Scalar fields:
-    (x, y, time)
+The staggered schema is preserved:
 
-u:
-    (x_u, y, time)
+    u(time, y, x_u)
 
-v:
-    (x, y_v, time)
+    v(time, y_v, x)
 
-NetCDF ordering
----------------
-Scalar fields:
-    (time, y, x)
+    scalar fields(time, y, x)
 
-u:
-    (time, y, x_u)
+The writer preserves the frozen solid-wall numerical design.
 
-v:
-    (time, y_v, x)
+New saved diagnostics
+---------------------
+The following bounded gradient fields are saved directly:
 
-The writer preserves the staggered-grid distinction explicitly.
+    D_x
+    D_y
+    grad_D_magnitude
 
-Instantaneous diagnostics are calculated first. The diagnosed material
-PV tendency and PV-budget residual are then calculated in a second pass
-because q_t requires neighbouring saved-time records.
+    theta_x
+    theta_y
+    grad_theta_magnitude
+
+The thickness gradient uses the generic bounded scalar derivative.
+
+The theta gradient uses the fixed connected geometric thermal trace
+C_theta.
+
+The frozen-design energy diagnostic is also saved as three scalar time
+series:
+
+    energy_kinetic
+    energy_thermal
+    energy_total
+
+with
+
+    energy_total =
+        energy_kinetic
+        + energy_thermal
+
+and
+
+    E =
+        1/2 integral [
+            epsilon * D * (u_c**2 + v_c**2)
+            + gamma**2 * D**2
+        ] dA.
+
+Scalar-centred velocities are obtained only from adjacent bounded
+C-grid faces.
+
+No additional physical terms are introduced.
+
+The writer uses two diagnostic passes.
+
+Pass 1
+------
+Save prognostic fields, instantaneous spatial diagnostics, gradient
+diagnostics, scalar metrics, and energy.
+
+Pass 2
+------
+Diagnose q_t, material PV tendency, and PV-budget residual.
+
+No periodic wrapping is used.
 """
+
+from __future__ import annotations
 
 import numpy as np
 
@@ -39,11 +79,11 @@ import diagnostics as dg
 
 
 # =====================================================================
-# Output diagnostic names
+# State-local spatial diagnostics
 # =====================================================================
 
 
-SPATIAL_DIAGNOSTICS = (
+STATE_LOCAL_DIAGNOSTICS = (
     "D",
     "theta",
     "theta_rho",
@@ -54,9 +94,32 @@ SPATIAL_DIAGNOSTICS = (
     "total_vorticity",
     "potential_vorticity",
     "pv_source",
-    "material_pv_tendency",
-    "pv_budget_residual",
+    "D_x",
+    "D_y",
+    "grad_D_magnitude",
+    "theta_x",
+    "theta_y",
+    "grad_theta_magnitude",
 )
+
+
+# =====================================================================
+# Complete spatial diagnostic list
+# =====================================================================
+
+
+SPATIAL_DIAGNOSTICS = (
+    STATE_LOCAL_DIAGNOSTICS
+    + (
+        "material_pv_tendency",
+        "pv_budget_residual",
+    )
+)
+
+
+# =====================================================================
+# Scalar diagnostic time series
+# =====================================================================
 
 
 SCALAR_DIAGNOSTICS = (
@@ -67,22 +130,54 @@ SCALAR_DIAGNOSTICS = (
     "pv_source_rms",
     "material_pv_tendency_rms",
     "pv_budget_residual_rms",
+    "energy_kinetic",
+    "energy_thermal",
+    "energy_total",
 )
 
 
 # =====================================================================
-# NetCDF helper
+# Array-order helper
 # =====================================================================
 
 
-def _create_float_variable(
+def _xy_to_yx(
+    field,
+):
+    """
+    Convert an internal scalar field from
+
+        (x, y)
+
+    to NetCDF ordering
+
+        (y, x).
+    """
+
+    return (
+        np.asarray(
+            field,
+            dtype=float,
+        ).T
+    )
+
+
+# =====================================================================
+# NetCDF variable helpers
+# =====================================================================
+
+
+def _create_scalar_field(
     dataset,
     name,
-    dimensions,
     fill_value=None,
 ):
     """
-    Create a compressed double-precision NetCDF variable.
+    Create a compressed scalar-centred NetCDF field.
+
+    Dimensions are
+
+        (time, y, x).
     """
 
     options = {
@@ -97,12 +192,43 @@ def _create_float_variable(
             "fill_value"
         ] = fill_value
 
-    return dataset.createVariable(
-        name,
-        "f8",
-        dimensions,
-        **options,
+    return (
+        dataset.createVariable(
+            name,
+            "f8",
+            (
+                "time",
+                "y",
+                "x",
+            ),
+            **options,
+        )
     )
+
+
+def _metadata(
+    variable,
+    long_name,
+    formula=None,
+    units="1",
+):
+    """
+    Attach common metadata to a NetCDF variable.
+    """
+
+    variable.long_name = (
+        long_name
+    )
+
+    variable.units = (
+        units
+    )
+
+    if formula is not None:
+
+        variable.formula = (
+            formula
+        )
 
 
 # =====================================================================
@@ -114,7 +240,7 @@ def data_saver(
     filename=None,
 ):
     """
-    Save the complete solid-wall TRSW history and diagnostics.
+    Save the complete bounded solid-wall TRSW history and diagnostics.
 
     Parameters
     ----------
@@ -128,7 +254,8 @@ def data_saver(
     The writer uses two diagnostic passes.
 
     Pass 1:
-        Save prognostic fields and instantaneous diagnostics.
+        Save prognostic fields, instantaneous diagnostics, bounded
+        gradient diagnostics, scalar metrics, and frozen-design energy.
 
     Pass 2:
         Diagnose q_t, material PV tendency, and PV-budget residual.
@@ -152,8 +279,8 @@ def data_saver(
     if p.nt < 3:
 
         raise ValueError(
-            "At least three saved records are required "
-            "for the PV tendency diagnostic."
+            "Two-pass second-order PV diagnostics require "
+            "at least three saved records."
         )
 
     if len(
@@ -164,9 +291,20 @@ def data_saver(
             "The time coordinate length does not match nt."
         )
 
-    saved_time_differences = np.diff(
-        p.t
+    saved_time_differences = (
+        np.diff(
+            np.asarray(
+                p.t,
+                dtype=float,
+            )
+        )
     )
+
+    if saved_time_differences.size == 0:
+
+        raise ValueError(
+            "The saved-time coordinate is empty."
+        )
 
     if not np.all(
         np.isfinite(
@@ -196,7 +334,7 @@ def data_saver(
         saved_time_differences,
         record_dt,
         rtol=1.0e-12,
-        atol=1.0e-14,
+        atol=1.0e-15,
     ):
 
         raise ValueError(
@@ -209,47 +347,50 @@ def data_saver(
     # Validate prognostic history shapes.
     # -----------------------------------------------------------------
 
-    expected_u_shape = (
-        p.nx + 1,
-        p.ny,
-        p.nt,
-    )
+    expected_shapes = {
+        "u": (
+            p.nx + 1,
+            p.ny,
+            p.nt,
+        ),
+        "v": (
+            p.nx,
+            p.ny + 1,
+            p.nt,
+        ),
+        "xi": (
+            p.nx,
+            p.ny,
+            p.nt,
+        ),
+        "gamma": (
+            p.nx,
+            p.ny,
+            p.nt,
+        ),
+    }
 
-    expected_v_shape = (
-        p.nx,
-        p.ny + 1,
-        p.nt,
-    )
+    for (
+        name,
+        expected_shape,
+    ) in expected_shapes.items():
 
-    expected_scalar_shape = (
-        p.nx,
-        p.ny,
-        p.nt,
-    )
-
-    if p.u.shape != expected_u_shape:
-
-        raise ValueError(
-            "u history has an incompatible shape."
+        actual_shape = (
+            np.shape(
+                getattr(
+                    p,
+                    name,
+                )
+            )
         )
 
-    if p.v.shape != expected_v_shape:
+        if actual_shape != expected_shape:
 
-        raise ValueError(
-            "v history has an incompatible shape."
-        )
-
-    if p.xi.shape != expected_scalar_shape:
-
-        raise ValueError(
-            "xi history has an incompatible shape."
-        )
-
-    if p.gamma.shape != expected_scalar_shape:
-
-        raise ValueError(
-            "gamma history has an incompatible shape."
-        )
+            raise ValueError(
+                f"{name} history has shape "
+                f"{actual_shape}, expected "
+                f"{expected_shape}."
+            )
 
 
     # -----------------------------------------------------------------
@@ -297,93 +438,67 @@ def data_saver(
         # Coordinates
         # =============================================================
 
-        x_variable = (
-            dataset.createVariable(
+        coordinate_definitions = (
+            (
                 "x",
-                "f8",
-                (
-                    "x",
-                ),
-            )
-        )
-
-        y_variable = (
-            dataset.createVariable(
+                "x",
+                p.x,
+                "scalar-cell-centre x coordinate",
+            ),
+            (
                 "y",
-                "f8",
-                (
-                    "y",
-                ),
-            )
-        )
-
-        xu_variable = (
-            dataset.createVariable(
+                "y",
+                p.y,
+                "scalar-cell-centre y coordinate",
+            ),
+            (
                 "x_u",
-                "f8",
-                (
-                    "x_u",
-                ),
-            )
-        )
-
-        yv_variable = (
-            dataset.createVariable(
+                "x_u",
+                p.xu,
+                "u-face x coordinate",
+            ),
+            (
                 "y_v",
-                "f8",
-                (
-                    "y_v",
-                ),
-            )
-        )
-
-        time_variable = (
-            dataset.createVariable(
+                "y_v",
+                p.yv,
+                "v-face y coordinate",
+            ),
+            (
                 "time",
-                "f8",
-                (
-                    "time",
-                ),
+                "time",
+                p.t,
+                "nondimensional time",
+            ),
+        )
+
+        for (
+            name,
+            dimension,
+            values,
+            long_name,
+        ) in coordinate_definitions:
+
+            variable = (
+                dataset.createVariable(
+                    name,
+                    "f8",
+                    (
+                        dimension,
+                    ),
+                )
             )
-        )
 
+            variable[:] = (
+                values
+            )
 
-        x_variable[:] = p.x
-        y_variable[:] = p.y
-        xu_variable[:] = p.xu
-        yv_variable[:] = p.yv
-        time_variable[:] = p.t
+            variable.long_name = (
+                long_name
+            )
 
-
-        # -------------------------------------------------------------
-        # Coordinate metadata.
-        # -------------------------------------------------------------
-
-        x_variable.long_name = (
-            "scalar-cell-centre x coordinate"
-        )
-
-        y_variable.long_name = (
-            "scalar-cell-centre y coordinate"
-        )
-
-        xu_variable.long_name = (
-            "u-face x coordinate"
-        )
-
-        yv_variable.long_name = (
-            "v-face y coordinate"
-        )
-
-        time_variable.long_name = (
-            "nondimensional time"
-        )
-
-        x_variable.units = "1"
-        y_variable.units = "1"
-        xu_variable.units = "1"
-        yv_variable.units = "1"
-        time_variable.units = "1"
+            variable.units = (
+                "1"
+            )
 
 
         # =============================================================
@@ -391,87 +506,133 @@ def data_saver(
         # =============================================================
 
         u_variable = (
-            _create_float_variable(
-                dataset,
+            dataset.createVariable(
                 "u",
+                "f8",
                 (
                     "time",
                     "y",
                     "x_u",
                 ),
+                zlib=True,
+                complevel=2,
+                shuffle=True,
             )
         )
 
         v_variable = (
-            _create_float_variable(
-                dataset,
+            dataset.createVariable(
                 "v",
+                "f8",
                 (
                     "time",
                     "y_v",
                     "x",
                 ),
+                zlib=True,
+                complevel=2,
+                shuffle=True,
             )
         )
 
         xi_variable = (
-            _create_float_variable(
-                dataset,
+            dataset.createVariable(
                 "xi",
+                "f8",
                 (
                     "time",
                     "y",
                     "x",
                 ),
+                zlib=True,
+                complevel=2,
+                shuffle=True,
             )
         )
 
         gamma_variable = (
-            _create_float_variable(
-                dataset,
+            dataset.createVariable(
                 "gamma",
+                "f8",
                 (
                     "time",
                     "y",
                     "x",
                 ),
+                zlib=True,
+                complevel=2,
+                shuffle=True,
             )
         )
 
 
         # -------------------------------------------------------------
         # Convert internal ordering to NetCDF ordering.
+        #
+        # Internal:
+        #
+        #     u:
+        #         (x_u, y, time)
+        #
+        #     v:
+        #         (x, y_v, time)
+        #
+        #     scalar:
+        #         (x, y, time)
+        #
+        # NetCDF:
+        #
+        #     u:
+        #         (time, y, x_u)
+        #
+        #     v:
+        #         (time, y_v, x)
+        #
+        #     scalar:
+        #         (time, y, x)
         # -------------------------------------------------------------
 
         u_variable[:] = (
-            p.u.transpose(
-                2,
-                1,
-                0,
+            np.transpose(
+                p.u,
+                (
+                    2,
+                    1,
+                    0,
+                ),
             )
         )
 
         v_variable[:] = (
-            p.v.transpose(
-                2,
-                1,
-                0,
+            np.transpose(
+                p.v,
+                (
+                    2,
+                    1,
+                    0,
+                ),
             )
         )
 
         xi_variable[:] = (
-            p.xi.transpose(
-                2,
-                1,
-                0,
+            np.transpose(
+                p.xi,
+                (
+                    2,
+                    1,
+                    0,
+                ),
             )
         )
 
         gamma_variable[:] = (
-            p.gamma.transpose(
-                2,
-                1,
-                0,
+            np.transpose(
+                p.gamma,
+                (
+                    2,
+                    1,
+                    0,
+                ),
             )
         )
 
@@ -480,26 +641,34 @@ def data_saver(
         # Prognostic metadata.
         # -------------------------------------------------------------
 
-        u_variable.long_name = (
-            "zonal velocity on bounded C-grid vertical faces"
+        _metadata(
+            u_variable,
+            (
+                "zonal velocity on bounded "
+                "C-grid vertical faces"
+            ),
         )
 
-        v_variable.long_name = (
-            "meridional velocity on bounded C-grid horizontal faces"
+        _metadata(
+            v_variable,
+            (
+                "meridional velocity on bounded "
+                "C-grid horizontal faces"
+            ),
         )
 
-        xi_variable.long_name = (
-            "free-surface displacement"
+        _metadata(
+            xi_variable,
+            "free-surface displacement",
         )
 
-        gamma_variable.long_name = (
-            "prognostic square-root model-buoyancy variable"
+        _metadata(
+            gamma_variable,
+            (
+                "prognostic square-root "
+                "model-buoyancy variable"
+            ),
         )
-
-        u_variable.units = "1"
-        v_variable.units = "1"
-        xi_variable.units = "1"
-        gamma_variable.units = "1"
 
 
         # =============================================================
@@ -515,14 +684,9 @@ def data_saver(
                 spatial_variables[
                     name
                 ] = (
-                    _create_float_variable(
+                    _create_scalar_field(
                         dataset,
                         name,
-                        (
-                            "time",
-                            "y",
-                            "x",
-                        ),
                         fill_value=np.nan,
                     )
                 )
@@ -532,14 +696,9 @@ def data_saver(
                 spatial_variables[
                     name
                 ] = (
-                    _create_float_variable(
+                    _create_scalar_field(
                         dataset,
                         name,
-                        (
-                            "time",
-                            "y",
-                            "x",
-                        ),
                     )
                 )
 
@@ -566,15 +725,279 @@ def data_saver(
 
 
         # =============================================================
+        # Spatial diagnostic metadata
+        # =============================================================
+
+        spatial_metadata = {
+            "D": (
+                "total active-layer thickness",
+                "D_ref + xi",
+            ),
+            "theta": (
+                "model buoyancy",
+                "gamma**2",
+            ),
+            "theta_rho": (
+                "physical relative-density contrast",
+                "Fr**2 * theta",
+            ),
+            "rho": (
+                "diagnosed active-layer density",
+                "rho_ref * (1 - theta_rho)",
+            ),
+            "misalignment_angle": (
+                (
+                    "angle between grad(D) "
+                    "and grad(theta)"
+                ),
+                None,
+            ),
+            "signed_jacobian": (
+                (
+                    "signed thickness-buoyancy "
+                    "Jacobian"
+                ),
+                (
+                    "D_x * theta_y "
+                    "- D_y * theta_x"
+                ),
+            ),
+            "relative_vorticity": (
+                (
+                    "scalar-centred relative "
+                    "vorticity"
+                ),
+                "v_x - u_y",
+            ),
+            "total_vorticity": (
+                (
+                    "epsilon-weighted total "
+                    "vorticity"
+                ),
+                (
+                    "f0 + epsilon * "
+                    "relative_vorticity"
+                ),
+            ),
+            "potential_vorticity": (
+                "TRSW potential vorticity",
+                "total_vorticity / D",
+            ),
+            "pv_source": (
+                "theoretical TRSW PV source",
+                (
+                    "signed_jacobian "
+                    "/ (2 * D)"
+                ),
+            ),
+            "D_x": (
+                (
+                    "x component of the generic "
+                    "bounded thickness gradient"
+                ),
+                (
+                    "bounded_generic_gradient_x(D)"
+                ),
+            ),
+            "D_y": (
+                (
+                    "y component of the generic "
+                    "bounded thickness gradient"
+                ),
+                (
+                    "bounded_generic_gradient_y(D)"
+                ),
+            ),
+            "grad_D_magnitude": (
+                (
+                    "magnitude of the bounded "
+                    "thickness gradient"
+                ),
+                (
+                    "sqrt(D_x**2 + D_y**2)"
+                ),
+            ),
+            "theta_x": (
+                (
+                    "x component of the fixed-trace "
+                    "bounded theta gradient"
+                ),
+                (
+                    "bounded_trace_gradient_x("
+                    "theta, C_theta)"
+                ),
+            ),
+            "theta_y": (
+                (
+                    "y component of the fixed-trace "
+                    "bounded theta gradient"
+                ),
+                (
+                    "bounded_trace_gradient_y("
+                    "theta, C_theta)"
+                ),
+            ),
+            "grad_theta_magnitude": (
+                (
+                    "magnitude of the fixed-trace "
+                    "bounded theta gradient"
+                ),
+                (
+                    "sqrt(theta_x**2 "
+                    "+ theta_y**2)"
+                ),
+            ),
+            "material_pv_tendency": (
+                (
+                    "diagnosed material "
+                    "PV tendency"
+                ),
+                (
+                    "q_t + u_c * q_x "
+                    "+ v_c * q_y"
+                ),
+            ),
+            "pv_budget_residual": (
+                (
+                    "diagnosed PV-budget "
+                    "residual"
+                ),
+                (
+                    "material_pv_tendency "
+                    "- pv_source"
+                ),
+            ),
+        }
+
+        for (
+            name,
+            metadata,
+        ) in spatial_metadata.items():
+
+            long_name, formula = (
+                metadata
+            )
+
+            units = (
+                "radian"
+                if name
+                == "misalignment_angle"
+                else "1"
+            )
+
+            _metadata(
+                spatial_variables[
+                    name
+                ],
+                long_name,
+                formula,
+                units,
+            )
+
+
+        # =============================================================
+        # Scalar diagnostic metadata
+        # =============================================================
+
+        scalar_long_names = {
+            "signed_jacobian_rms": (
+                "RMS signed thickness-buoyancy Jacobian"
+            ),
+            "vorticity_rms": (
+                "RMS relative vorticity"
+            ),
+            "vorticity_max_abs": (
+                "maximum absolute relative vorticity"
+            ),
+            "enstrophy": (
+                "domain-integrated relative enstrophy"
+            ),
+            "pv_source_rms": (
+                "RMS theoretical PV source"
+            ),
+            "material_pv_tendency_rms": (
+                "RMS diagnosed material PV tendency"
+            ),
+            "pv_budget_residual_rms": (
+                "RMS diagnosed PV-budget residual"
+            ),
+            "energy_kinetic": (
+                "frozen-design kinetic energy contribution"
+            ),
+            "energy_thermal": (
+                (
+                    "frozen-design thermal/potential "
+                    "energy contribution"
+                )
+            ),
+            "energy_total": (
+                "frozen-design total energy diagnostic"
+            ),
+        }
+
+        for (
+            name,
+            long_name,
+        ) in scalar_long_names.items():
+
+            scalar_variables[
+                name
+            ].long_name = (
+                long_name
+            )
+
+            scalar_variables[
+                name
+            ].units = (
+                "1"
+            )
+
+
+        # -------------------------------------------------------------
+        # Exact energy definitions.
+        # -------------------------------------------------------------
+
+        scalar_variables[
+            "energy_kinetic"
+        ].formula = (
+            "0.5 * sum("
+            "epsilon * D * "
+            "(u_c**2 + v_c**2)"
+            ") * dx * dy"
+        )
+
+        scalar_variables[
+            "energy_thermal"
+        ].formula = (
+            "0.5 * sum("
+            "gamma**2 * D**2"
+            ") * dx * dy"
+        )
+
+        scalar_variables[
+            "energy_total"
+        ].formula = (
+            "energy_kinetic "
+            "+ energy_thermal"
+        )
+
+
+        # =============================================================
         # Global metadata
         # =============================================================
 
+        dataset.Conventions = (
+            "CF-1.10"
+        )
+
         dataset.title = (
-            "Solid-wall Thermal Rotating Shallow Water model"
+            "Bounded solid-wall flat-bottom "
+            "Thermal Rotating Shallow Water model"
         )
 
         dataset.model = (
-            "two-dimensional single-layer flat-bottom TRSW"
+            "two-dimensional single-layer "
+            "flat-bottom TRSW"
         )
 
         dataset.grid = (
@@ -585,29 +1008,49 @@ def data_saver(
             "classical four-stage RK4"
         )
 
+        dataset.internal_array_order = (
+            "scalar:(x,y,time); "
+            "u:(x_u,y,time); "
+            "v:(x,y_v,time)"
+        )
+
+        dataset.netcdf_field_order = (
+            "scalar:(time,y,x); "
+            "u:(time,y,x_u); "
+            "v:(time,y_v,x)"
+        )
+
         dataset.wall_conditions = (
             "n dot u = 0; "
             "n cross grad(theta) = 0"
         )
 
         dataset.velocity_boundary_treatment = (
-            "wall-normal velocity values and tendencies are "
-            "constrained exactly to zero at every RK4 stage"
+            "wall-normal velocity values and tendencies "
+            "are constrained exactly to zero at every "
+            "RK4 stage"
         )
 
         dataset.thermal_boundary_treatment = (
-            "one immutable connected geometric thermal trace; "
+            "one immutable connected geometric trace; "
             "no projection of cell-centred gamma"
         )
 
         dataset.thermal_trace_interpretation = (
-            "C_theta and C_gamma are geometric boundary traces "
-            "used by wall-aware scalar stencils"
+            "C_theta and C_gamma are geometric boundary "
+            "traces used by wall-aware scalar stencils"
         )
 
         dataset.normal_gradient_interpretation = (
-            "zero wall-normal velocity does not imply zero normal "
-            "thermal-pressure or buoyancy gradient"
+            "zero wall-normal velocity does not imply "
+            "zero normal thermal-pressure or buoyancy "
+            "gradient"
+        )
+
+        dataset.gradient_contract = (
+            "D uses generic bounded derivatives; "
+            "theta uses fixed connected C_theta "
+            "trace derivatives"
         )
 
         dataset.thickness_definition = (
@@ -631,24 +1074,56 @@ def data_saver(
         )
 
         dataset.total_vorticity_definition = (
-            "total_vorticity = f0 + epsilon * zeta"
+            "total_vorticity = "
+            "f0 + epsilon * zeta"
         )
 
         dataset.pv_definition = (
-            "q = (f0 + epsilon * zeta) / D"
+            "q = "
+            "(f0 + epsilon * zeta) / D"
         )
 
         dataset.jacobian_definition = (
-            "J(D,theta) = D_x*theta_y - D_y*theta_x"
+            "J(D,theta) = "
+            "D_x * theta_y "
+            "- D_y * theta_x"
         )
 
         dataset.pv_source_definition = (
-            "pv_source = J(D,theta) / (2*D)"
+            "pv_source = "
+            "J(D,theta) / (2 * D)"
         )
 
         dataset.pv_budget_residual_definition = (
             "pv_budget_residual = "
-            "material_pv_tendency - pv_source"
+            "material_pv_tendency "
+            "- pv_source"
+        )
+
+        dataset.energy_definition = (
+            "E = 0.5 * integral["
+            "epsilon * D * "
+            "(u_c**2 + v_c**2) "
+            "+ gamma**2 * D**2"
+            "] dA"
+        )
+
+        dataset.energy_kinetic_definition = (
+            "E_K = 0.5 * integral["
+            "epsilon * D * "
+            "(u_c**2 + v_c**2)"
+            "] dA"
+        )
+
+        dataset.energy_thermal_definition = (
+            "E_T = 0.5 * integral["
+            "gamma**2 * D**2"
+            "] dA"
+        )
+
+        dataset.energy_status = (
+            "diagnostic only; exact discrete "
+            "conservation is not assumed"
         )
 
         dataset.spatial_wrapping = (
@@ -660,162 +1135,69 @@ def data_saver(
         # Scalar model parameters
         # =============================================================
 
-        dataset.setncattr(
-            "epsilon",
-            float(
-                p.epsilon
+        scalar_attributes = (
+            (
+                "epsilon",
+                p.epsilon,
+            ),
+            (
+                "Froude_number",
+                p.Fr,
+            ),
+            (
+                "f0",
+                p.f0,
+            ),
+            (
+                "D_ref",
+                p.D_ref,
+            ),
+            (
+                "rho_ref",
+                p.rho_ref,
+            ),
+            (
+                "C_theta",
+                p.C_theta,
+            ),
+            (
+                "C_gamma",
+                p.C_gamma,
+            ),
+            (
+                "dx",
+                p.dx,
+            ),
+            (
+                "dy",
+                p.dy,
+            ),
+            (
+                "saved_time_interval",
+                record_dt,
             ),
         )
 
-        dataset.setncattr(
-            "Froude_number",
-            float(
-                p.Fr
-            ),
-        )
+        for (
+            name,
+            value,
+        ) in scalar_attributes:
 
-        dataset.setncattr(
-            "f0",
-            float(
-                p.f0
-            ),
-        )
-
-        dataset.setncattr(
-            "D_ref",
-            float(
-                p.D_ref
-            ),
-        )
-
-        dataset.setncattr(
-            "rho_ref",
-            float(
-                p.rho_ref
-            ),
-        )
-
-        dataset.setncattr(
-            "C_theta",
-            float(
-                p.C_theta
-            ),
-        )
-
-        dataset.setncattr(
-            "C_gamma",
-            float(
-                p.C_gamma
-            ),
-        )
-
-        dataset.setncattr(
-            "dx",
-            float(
-                p.dx
-            ),
-        )
-
-        dataset.setncattr(
-            "dy",
-            float(
-                p.dy
-            ),
-        )
-
-        dataset.setncattr(
-            "saved_time_interval",
-            record_dt,
-        )
-
-
-        # =============================================================
-        # Diagnostic metadata
-        # =============================================================
-
-        spatial_variables[
-            "D"
-        ].long_name = (
-            "total active-layer thickness"
-        )
-
-        spatial_variables[
-            "theta"
-        ].long_name = (
-            "model buoyancy gamma squared"
-        )
-
-        spatial_variables[
-            "theta_rho"
-        ].long_name = (
-            "physical relative-density contrast"
-        )
-
-        spatial_variables[
-            "rho"
-        ].long_name = (
-            "diagnosed active-layer density"
-        )
-
-        spatial_variables[
-            "misalignment_angle"
-        ].long_name = (
-            "angle between grad(D) and grad(theta)"
-        )
-
-        spatial_variables[
-            "misalignment_angle"
-        ].units = (
-            "radian"
-        )
-
-        spatial_variables[
-            "signed_jacobian"
-        ].long_name = (
-            "signed thickness-buoyancy Jacobian"
-        )
-
-        spatial_variables[
-            "relative_vorticity"
-        ].long_name = (
-            "scalar-centred relative vorticity"
-        )
-
-        spatial_variables[
-            "total_vorticity"
-        ].long_name = (
-            "f0 plus epsilon times relative vorticity"
-        )
-
-        spatial_variables[
-            "potential_vorticity"
-        ].long_name = (
-            "TRSW potential vorticity"
-        )
-
-        spatial_variables[
-            "pv_source"
-        ].long_name = (
-            "theoretical TRSW PV source"
-        )
-
-        spatial_variables[
-            "material_pv_tendency"
-        ].long_name = (
-            "diagnosed material PV tendency"
-        )
-
-        spatial_variables[
-            "pv_budget_residual"
-        ].long_name = (
-            "diagnosed PV-budget residual"
-        )
+            dataset.setncattr(
+                name,
+                float(
+                    value
+                ),
+            )
 
 
         # =============================================================
         # Pass 1:
         #
-        # instantaneous diagnostics
+        # instantaneous diagnostics,
+        # bounded gradients,
+        # scalar metrics,
+        # frozen-design energy
         # =============================================================
 
         for ts in range(
@@ -849,7 +1231,7 @@ def data_saver(
 
 
             # ---------------------------------------------------------
-            # Save instantaneous spatial diagnostics.
+            # Save state-local spatial diagnostics.
             #
             # Internal:
             #
@@ -860,23 +1242,14 @@ def data_saver(
             #     (y, x)
             # ---------------------------------------------------------
 
-            for name in (
-                "D",
-                "theta",
-                "theta_rho",
-                "rho",
-                "misalignment_angle",
-                "signed_jacobian",
-                "relative_vorticity",
-                "total_vorticity",
-                "potential_vorticity",
-                "pv_source",
-            ):
+            for name in STATE_LOCAL_DIAGNOSTICS:
 
                 field_yx = (
-                    diagnostics[
-                        name
-                    ].T
+                    _xy_to_yx(
+                        diagnostics[
+                            name
+                        ]
+                    )
                 )
 
                 if name == "misalignment_angle":
@@ -897,7 +1270,9 @@ def data_saver(
                         name
                     ][
                         ts
-                    ] = field_yx
+                    ] = (
+                        field_yx
+                    )
 
 
             # ---------------------------------------------------------
@@ -927,7 +1302,50 @@ def data_saver(
                     name
                 ][
                     ts
-                ] = value
+                ] = (
+                    value
+                )
+
+
+            # ---------------------------------------------------------
+            # Frozen-design energy.
+            # ---------------------------------------------------------
+
+            energy = (
+                dg.energy_components(
+                    p.u[
+                        :,
+                        :,
+                        ts,
+                    ],
+                    p.v[
+                        :,
+                        :,
+                        ts,
+                    ],
+                    diagnostics[
+                        "D"
+                    ],
+                    p.gamma[
+                        :,
+                        :,
+                        ts,
+                    ],
+                )
+            )
+
+            for (
+                name,
+                value,
+            ) in energy.items():
+
+                scalar_variables[
+                    name
+                ][
+                    ts
+                ] = (
+                    value
+                )
 
 
         # =============================================================
@@ -957,7 +1375,9 @@ def data_saver(
             # ---------------------------------------------------------
             # Second-order saved-time derivative.
             #
-            # NetCDF q ordering is (time, y, x).
+            # NetCDF q ordering is
+            #
+            #     (time, y, x).
             # ---------------------------------------------------------
 
             if ts == 0:
@@ -1016,7 +1436,15 @@ def data_saver(
 
 
             # ---------------------------------------------------------
-            # Convert back to internal scalar ordering (x, y).
+            # Convert back to internal scalar ordering.
+            #
+            # NetCDF:
+            #
+            #     (y, x)
+            #
+            # Internal:
+            #
+            #     (x, y)
             # ---------------------------------------------------------
 
             q = (
@@ -1083,7 +1511,7 @@ def data_saver(
 
 
             # ---------------------------------------------------------
-            # Save spatial fields.
+            # Save spatial PV-budget fields.
             # ---------------------------------------------------------
 
             spatial_variables[
@@ -1091,7 +1519,9 @@ def data_saver(
             ][
                 ts
             ] = (
-                material_tendency.T
+                _xy_to_yx(
+                    material_tendency
+                )
             )
 
             spatial_variables[
@@ -1099,12 +1529,14 @@ def data_saver(
             ][
                 ts
             ] = (
-                residual.T
+                _xy_to_yx(
+                    residual
+                )
             )
 
 
             # ---------------------------------------------------------
-            # Save scalar metrics.
+            # Save scalar PV-budget metrics.
             # ---------------------------------------------------------
 
             scalar_variables[
@@ -1129,7 +1561,7 @@ def data_saver(
 
 
     print(
-        "Saved",
+        "Saved solid-wall TRSW output to",
         filename,
     )
 

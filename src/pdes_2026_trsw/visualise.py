@@ -1,3 +1,4 @@
+
 """
 Visualisation utilities for the bounded solid-wall TRSW model.
 
@@ -6,19 +7,32 @@ This module reads the staggered NetCDF output produced by saver.py.
 NetCDF grid layout
 ------------------
 Scalar fields:
+
     (time, y, x)
 
 u:
+
     (time, y, x_u)
 
 v:
+
     (time, y_v, x)
 
 For scalar-centred velocity diagnostics,
 
-    u_c = 0.5 * (u_west + u_east)
+    u_c =
+        0.5 * (
+            u_west
+            + u_east
+        )
 
-    v_c = 0.5 * (v_south + v_north)
+    v_c =
+        0.5 * (
+            v_south
+            + v_north
+        )
+
+Only adjacent bounded C-grid faces are used.
 
 No periodic wrapping is used.
 
@@ -38,8 +52,37 @@ pvbudget
     and PV-budget residual.
 
 timeseries
-    Plot saved scalar diagnostic time series.
+    Plot the saved scalar diagnostic time series, including energy.
+
+surface
+    Animate a standalone 3-D surface.
+
+    Allowed fields:
+
+        xi
+        D
+        theta
+
+jacobian
+    Animate the signed thickness-buoyancy Jacobian using a symmetric,
+    zero-centred diverging colour scale.
+
+quiver
+    Animate scalar-centred velocity vectors over a selectable
+    scalar background.
+
+    Allowed backgrounds:
+
+        xi
+        D
+        relative_vorticity
+
+energy
+    Plot the frozen-design kinetic, thermal/potential, and total-energy
+    time series.
 """
+
+from __future__ import annotations
 
 import argparse
 
@@ -69,12 +112,35 @@ DEFAULT_FILE = (
 )
 
 
+# =====================================================================
+# Field groups
+# =====================================================================
+
+
+SURFACE_FIELDS = (
+    "xi",
+    "D",
+    "theta",
+)
+
+
+QUIVER_FIELDS = (
+    "xi",
+    "D",
+    "relative_vorticity",
+)
+
+
 SIGNED_FIELDS = {
     "signed_jacobian",
     "relative_vorticity",
     "pv_source",
     "material_pv_tendency",
     "pv_budget_residual",
+    "D_x",
+    "D_y",
+    "theta_x",
+    "theta_y",
 }
 
 
@@ -85,6 +151,12 @@ SCALAR_FIELDS = (
     "theta",
     "theta_rho",
     "rho",
+    "D_x",
+    "D_y",
+    "grad_D_magnitude",
+    "theta_x",
+    "theta_y",
+    "grad_theta_magnitude",
     "misalignment_angle",
     "signed_jacobian",
     "relative_vorticity",
@@ -119,6 +191,16 @@ TIME_SERIES_FIELDS = (
     "pv_source_rms",
     "material_pv_tendency_rms",
     "pv_budget_residual_rms",
+    "energy_kinetic",
+    "energy_thermal",
+    "energy_total",
+)
+
+
+ENERGY_FIELDS = (
+    "energy_kinetic",
+    "energy_thermal",
+    "energy_total",
 )
 
 
@@ -161,7 +243,7 @@ def load_fields(
     names,
 ):
     """
-    Load coordinates, time, and selected variables.
+    Load scalar coordinates, time, and selected variables.
 
     Parameters
     ----------
@@ -263,7 +345,7 @@ def velocity_at_cell_centres(
 
     Notes
     -----
-    The interpolation uses adjacent bounded faces only.
+    Only adjacent bounded faces are used.
 
     No periodic wrapping is used.
     """
@@ -290,29 +372,41 @@ def velocity_at_cell_centres(
             "v must have shape (time, y_v, x)."
         )
 
-    if u.shape[0] != v.shape[0]:
+    if u.shape[
+        0
+    ] != v.shape[
+        0
+    ]:
 
         raise ValueError(
             "u and v must contain the same number of time records."
         )
 
     nx = (
-        u.shape[2]
+        u.shape[
+            2
+        ]
         - 1
     )
 
     ny = (
-        v.shape[1]
+        v.shape[
+            1
+        ]
         - 1
     )
 
-    if u.shape[1] != ny:
+    if u.shape[
+        1
+    ] != ny:
 
         raise ValueError(
             "u and v have incompatible y dimensions."
         )
 
-    if v.shape[2] != nx:
+    if v.shape[
+        2
+    ] != nx:
 
         raise ValueError(
             "u and v have incompatible x dimensions."
@@ -367,6 +461,45 @@ def velocity_at_cell_centres(
 
 
 # =====================================================================
+# Mode validation
+# =====================================================================
+
+
+def validate_surface_field(
+    name,
+):
+    """
+    Validate a field requested for 3-D surface plotting.
+    """
+
+    if name not in SURFACE_FIELDS:
+
+        raise ValueError(
+            "surface mode requires one of "
+            f"{SURFACE_FIELDS}; got '{name}'."
+        )
+
+    return name
+
+
+def validate_quiver_field(
+    name,
+):
+    """
+    Validate a field requested as a quiver background.
+    """
+
+    if name not in QUIVER_FIELDS:
+
+        raise ValueError(
+            "quiver mode requires one of "
+            f"{QUIVER_FIELDS}; got '{name}'."
+        )
+
+    return name
+
+
+# =====================================================================
 # Plot scaling
 # =====================================================================
 
@@ -391,22 +524,52 @@ def _finite_min_max(
 
     if finite.size == 0:
 
-        return (
-            0.0,
+        raise ValueError(
+            "The requested field contains no finite values."
+        )
+
+    minimum = float(
+        np.min(
+            finite
+        )
+    )
+
+    maximum = float(
+        np.max(
+            finite
+        )
+    )
+
+    if np.isclose(
+        minimum,
+        maximum,
+    ):
+
+        scale = max(
+            abs(
+                minimum
+            ),
             1.0,
         )
 
+        padding = (
+            1.0e-12
+            * scale
+        )
+
+        minimum = (
+            minimum
+            - padding
+        )
+
+        maximum = (
+            maximum
+            + padding
+        )
+
     return (
-        float(
-            np.min(
-                finite
-            )
-        ),
-        float(
-            np.max(
-                finite
-            )
-        ),
+        minimum,
+        maximum,
     )
 
 
@@ -487,30 +650,6 @@ def _field_norm(
     # -----------------------------------------------------------------
     # Unsigned fields.
     # -----------------------------------------------------------------
-
-    if np.isclose(
-        minimum,
-        maximum,
-    ):
-
-        scale = max(
-            abs(
-                minimum
-            ),
-            1.0,
-        )
-
-        minimum = (
-            minimum
-            - 1.0e-12
-            * scale
-        )
-
-        maximum = (
-            maximum
-            + 1.0e-12
-            * scale
-        )
 
     return (
         Normalize(
@@ -684,10 +823,6 @@ def animate_panels(
 
     interval
         Animation interval in milliseconds.
-
-    Returns
-    -------
-    figure, animation_object
     """
 
     time = np.asarray(
@@ -928,12 +1063,33 @@ def animate_panels(
             "y"
         )
 
-        figure.colorbar(
-            image,
-            ax=axes[
-                panel_index
-            ],
+        colorbar = (
+            figure.colorbar(
+                image,
+                ax=axes[
+                    panel_index
+                ],
+            )
         )
+
+        if name == "misalignment_angle":
+
+            colorbar.set_ticks(
+                [
+                    0.0,
+                    0.5
+                    * np.pi,
+                    np.pi,
+                ]
+            )
+
+            colorbar.set_ticklabels(
+                [
+                    "0",
+                    "pi/2",
+                    "pi",
+                ]
+            )
 
         images.append(
             image
@@ -1026,7 +1182,541 @@ def animate_panels(
 
 
 # =====================================================================
-# Diagnostic time-series plot
+# Standalone 3-D surface animation
+# =====================================================================
+
+
+def surface_animation(
+    x,
+    y,
+    time,
+    field,
+    name,
+    stride=1,
+    interval=40,
+):
+    """
+    Animate a standalone 3-D surface.
+
+    Allowed fields are
+
+        xi
+        D
+        theta.
+
+    The vertical and colour limits are fixed over the complete saved
+    history so that apparent amplitude changes are not caused by
+    frame-by-frame rescaling.
+    """
+
+    validate_surface_field(
+        name
+    )
+
+    x = np.asarray(
+        x,
+        dtype=float,
+    )
+
+    y = np.asarray(
+        y,
+        dtype=float,
+    )
+
+    time = np.asarray(
+        time,
+        dtype=float,
+    )
+
+    field = np.asarray(
+        field,
+        dtype=float,
+    )
+
+    if field.ndim != 3:
+
+        raise ValueError(
+            "A surface field must have shape (time, y, x)."
+        )
+
+    if field.shape != (
+        len(
+            time
+        ),
+        len(
+            y
+        ),
+        len(
+            x
+        ),
+    ):
+
+        raise ValueError(
+            "The surface field dimensions are incompatible "
+            "with x, y, and time."
+        )
+
+    frames = (
+        _animation_frames(
+            len(
+                time
+            ),
+            stride,
+        )
+    )
+
+    minimum, maximum = (
+        _finite_min_max(
+            field
+        )
+    )
+
+    X, Y = (
+        np.meshgrid(
+            x,
+            y,
+            indexing="xy",
+        )
+    )
+
+    figure = (
+        plt.figure(
+            figsize=(
+                10,
+                7,
+            )
+        )
+    )
+
+    axis = (
+        figure.add_subplot(
+            111,
+            projection="3d",
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Draw one frame.
+    # -----------------------------------------------------------------
+
+    def draw(
+        animation_index,
+    ):
+
+        frame = (
+            frames[
+                animation_index
+            ]
+        )
+
+        axis.clear()
+
+        surface = (
+            axis.plot_surface(
+                X,
+                Y,
+                field[
+                    frame
+                ],
+                cmap="viridis",
+                vmin=minimum,
+                vmax=maximum,
+                linewidth=0.0,
+                antialiased=True,
+            )
+        )
+
+        axis.set_xlabel(
+            "x"
+        )
+
+        axis.set_ylabel(
+            "y"
+        )
+
+        axis.set_zlabel(
+            name
+        )
+
+        axis.set_zlim(
+            minimum,
+            maximum,
+        )
+
+        axis.set_title(
+            f"{name}; t = {time[frame]:.6g}"
+        )
+
+        return (
+            surface,
+        )
+
+
+    animation_object = (
+        animation.FuncAnimation(
+            figure,
+            draw,
+            frames=len(
+                frames
+            ),
+            interval=interval,
+            blit=False,
+        )
+    )
+
+    return (
+        figure,
+        animation_object,
+    )
+
+
+# =====================================================================
+# Circulation / quiver animation
+# =====================================================================
+
+
+def quiver_animation(
+    x,
+    y,
+    time,
+    background,
+    u,
+    v,
+    field_name,
+    stride=1,
+    arrow_stride=4,
+    interval=40,
+):
+    """
+    Animate scalar-centred velocity vectors over a scalar background.
+
+    Allowed background fields are
+
+        xi
+        D
+        relative_vorticity.
+
+    Velocity arrows use scalar-centred velocities obtained only from
+    adjacent bounded C-grid faces.
+    """
+
+    validate_quiver_field(
+        field_name
+    )
+
+    if arrow_stride < 1:
+
+        raise ValueError(
+            "arrow_stride must be at least 1."
+        )
+
+    x = np.asarray(
+        x,
+        dtype=float,
+    )
+
+    y = np.asarray(
+        y,
+        dtype=float,
+    )
+
+    time = np.asarray(
+        time,
+        dtype=float,
+    )
+
+    background = np.asarray(
+        background,
+        dtype=float,
+    )
+
+    u_center, v_center = (
+        velocity_at_cell_centres(
+            u,
+            v,
+        )
+    )
+
+    if background.shape != u_center.shape:
+
+        raise ValueError(
+            "The quiver background and centred velocities "
+            "have incompatible shapes."
+        )
+
+    if v_center.shape != u_center.shape:
+
+        raise ValueError(
+            "The centred velocity components have incompatible shapes."
+        )
+
+    frames = (
+        _animation_frames(
+            len(
+                time
+            ),
+            stride,
+        )
+    )
+
+    normalization, colormap = (
+        _field_norm(
+            field_name,
+            background,
+        )
+    )
+
+    extent = (
+        _scalar_extent(
+            x,
+            y,
+        )
+    )
+
+    X, Y = (
+        np.meshgrid(
+            x,
+            y,
+            indexing="xy",
+        )
+    )
+
+    arrow_slice = (
+        slice(
+            None,
+            None,
+            arrow_stride,
+        ),
+        slice(
+            None,
+            None,
+            arrow_stride,
+        ),
+    )
+
+    figure, axis = (
+        plt.subplots(
+            figsize=(
+                8,
+                7,
+            ),
+            constrained_layout=True,
+        )
+    )
+
+    image = (
+        axis.imshow(
+            background[
+                frames[
+                    0
+                ]
+            ],
+            origin="lower",
+            extent=extent,
+            aspect="equal",
+            interpolation="nearest",
+            cmap=colormap,
+            norm=normalization,
+        )
+    )
+
+    quiver = (
+        axis.quiver(
+            X[
+                arrow_slice
+            ],
+            Y[
+                arrow_slice
+            ],
+            u_center[
+                frames[
+                    0
+                ]
+            ][
+                arrow_slice
+            ],
+            v_center[
+                frames[
+                    0
+                ]
+            ][
+                arrow_slice
+            ],
+            color="black",
+        )
+    )
+
+    axis.set_xlabel(
+        "x"
+    )
+
+    axis.set_ylabel(
+        "y"
+    )
+
+    axis.set_title(
+        (
+            f"{field_name}; "
+            f"t = {time[frames[0]]:.6g}"
+        )
+    )
+
+    figure.colorbar(
+        image,
+        ax=axis,
+        pad=0.02,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Animation update.
+    # -----------------------------------------------------------------
+
+    def update(
+        animation_index,
+    ):
+
+        frame = (
+            frames[
+                animation_index
+            ]
+        )
+
+        image.set_data(
+            background[
+                frame
+            ]
+        )
+
+        quiver.set_UVC(
+            u_center[
+                frame
+            ][
+                arrow_slice
+            ],
+            v_center[
+                frame
+            ][
+                arrow_slice
+            ],
+        )
+
+        axis.set_title(
+            (
+                f"{field_name}; "
+                f"t = {time[frame]:.6g}"
+            )
+        )
+
+        return (
+            image,
+            quiver,
+        )
+
+
+    animation_object = (
+        animation.FuncAnimation(
+            figure,
+            update,
+            frames=len(
+                frames
+            ),
+            interval=interval,
+            blit=False,
+        )
+    )
+
+    return (
+        figure,
+        animation_object,
+    )
+
+
+# =====================================================================
+# Energy time-series figure
+# =====================================================================
+
+
+def energy_figure(
+    time,
+    fields,
+):
+    """
+    Plot the frozen-design energy decomposition.
+
+    Curves
+    ------
+    energy_kinetic
+
+    energy_thermal
+
+    energy_total
+    """
+
+    time = np.asarray(
+        time,
+        dtype=float,
+    )
+
+    figure, axis = (
+        plt.subplots(
+            figsize=(
+                10,
+                5.5,
+            ),
+            constrained_layout=True,
+        )
+    )
+
+    axis.plot(
+        time,
+        fields[
+            "energy_kinetic"
+        ],
+        label="kinetic",
+    )
+
+    axis.plot(
+        time,
+        fields[
+            "energy_thermal"
+        ],
+        label="thermal/potential",
+    )
+
+    axis.plot(
+        time,
+        fields[
+            "energy_total"
+        ],
+        label="total",
+        linewidth=2.0,
+    )
+
+    axis.set_xlabel(
+        "time"
+    )
+
+    axis.set_ylabel(
+        "energy"
+    )
+
+    axis.set_title(
+        "Frozen-design energy diagnostic"
+    )
+
+    axis.grid(
+        alpha=0.3
+    )
+
+    axis.legend()
+
+    return figure
+
+
+# =====================================================================
+# Complete diagnostic time-series figure
 # =====================================================================
 
 
@@ -1036,6 +1726,8 @@ def plot_time_series(
 ):
     """
     Plot the saved scalar diagnostic time series.
+
+    The fourth panel contains the frozen-design energy decomposition.
     """
 
     time = np.asarray(
@@ -1045,11 +1737,11 @@ def plot_time_series(
 
     figure, axes = (
         plt.subplots(
-            3,
+            4,
             1,
             figsize=(
                 10,
-                10,
+                13,
             ),
             sharex=True,
             constrained_layout=True,
@@ -1058,13 +1750,14 @@ def plot_time_series(
 
 
     # -----------------------------------------------------------------
-    # Thickness-buoyancy and vorticity measures.
+    # Thickness-buoyancy / PV measures.
     # -----------------------------------------------------------------
 
     for name in (
         "signed_jacobian_rms",
-        "vorticity_rms",
-        "vorticity_max_abs",
+        "pv_source_rms",
+        "material_pv_tendency_rms",
+        "pv_budget_residual_rms",
     ):
 
         axes[
@@ -1080,18 +1773,17 @@ def plot_time_series(
     axes[
         0
     ].set_ylabel(
-        "RMS / maximum"
+        "PV metrics"
     )
 
 
     # -----------------------------------------------------------------
-    # PV-budget measures.
+    # Vorticity measures.
     # -----------------------------------------------------------------
 
     for name in (
-        "pv_source_rms",
-        "material_pv_tendency_rms",
-        "pv_budget_residual_rms",
+        "vorticity_rms",
+        "vorticity_max_abs",
     ):
 
         axes[
@@ -1107,7 +1799,7 @@ def plot_time_series(
     axes[
         1
     ].set_ylabel(
-        "PV diagnostic RMS"
+        "vorticity"
     )
 
 
@@ -1131,8 +1823,50 @@ def plot_time_series(
         "enstrophy"
     )
 
+
+    # -----------------------------------------------------------------
+    # Energy.
+    # -----------------------------------------------------------------
+
     axes[
-        2
+        3
+    ].plot(
+        time,
+        fields[
+            "energy_kinetic"
+        ],
+        label="kinetic",
+    )
+
+    axes[
+        3
+    ].plot(
+        time,
+        fields[
+            "energy_thermal"
+        ],
+        label="thermal/potential",
+    )
+
+    axes[
+        3
+    ].plot(
+        time,
+        fields[
+            "energy_total"
+        ],
+        label="total",
+        linewidth=2.0,
+    )
+
+    axes[
+        3
+    ].set_ylabel(
+        "energy"
+    )
+
+    axes[
+        3
     ].set_xlabel(
         "time"
     )
@@ -1154,11 +1888,87 @@ def plot_time_series(
 
 
 # =====================================================================
+# Animation saving
+# =====================================================================
+
+
+def save_animation(
+    animation_object,
+    output_filename,
+    interval,
+    dpi=150,
+):
+    """
+    Save an animation as GIF or MP4.
+
+    GIF requires Pillow.
+
+    MP4 requires FFmpeg.
+    """
+
+    output_path = Path(
+        output_filename
+    )
+
+    suffix = (
+        output_path.suffix.lower()
+    )
+
+    frames_per_second = max(
+        1,
+        round(
+            1000
+            / interval
+        ),
+    )
+
+    if suffix == ".gif":
+
+        writer = (
+            animation.PillowWriter(
+                fps=frames_per_second
+            )
+        )
+
+    elif suffix == ".mp4":
+
+        if not animation.writers.is_available(
+            "ffmpeg"
+        ):
+
+            raise RuntimeError(
+                "FFmpeg is unavailable. "
+                "Install FFmpeg or save the animation as GIF."
+            )
+
+        writer = (
+            animation.FFMpegWriter(
+                fps=frames_per_second,
+                bitrate=2400,
+            )
+        )
+
+    else:
+
+        raise ValueError(
+            "Animations must be saved as .gif or .mp4."
+        )
+
+    animation_object.save(
+        output_path,
+        writer=writer,
+        dpi=dpi,
+    )
+
+
+# =====================================================================
 # Command-line interface
 # =====================================================================
 
 
-def parse_args():
+def parse_args(
+    argv=None,
+):
     """
     Parse command-line arguments.
     """
@@ -1186,6 +1996,10 @@ def parse_args():
             "forcing",
             "pvbudget",
             "timeseries",
+            "surface",
+            "jacobian",
+            "quiver",
+            "energy",
         ),
         default="scalar",
         help="Visualisation mode.",
@@ -1196,7 +2010,8 @@ def parse_args():
         choices=SCALAR_FIELDS,
         default="xi",
         help=(
-            "Scalar field used when --mode scalar is selected."
+            "Field used by scalar, surface, "
+            "or quiver mode where applicable."
         ),
     )
 
@@ -1206,6 +2021,15 @@ def parse_args():
         default=1,
         help=(
             "Animation saved-record stride."
+        ),
+    )
+
+    parser.add_argument(
+        "--arrow-stride",
+        type=int,
+        default=4,
+        help=(
+            "Spatial subsampling stride for quiver arrows."
         ),
     )
 
@@ -1223,8 +2047,18 @@ def parse_args():
         default=None,
         help=(
             "Optional output filename. "
-            "Animations are saved as GIF files; "
-            "time-series plots are saved as static figures."
+            "Animations may be saved as GIF or MP4. "
+            "Static time-series figures may be saved "
+            "using a standard Matplotlib image extension."
+        ),
+    )
+
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=150,
+        help=(
+            "Output resolution for saved figures or animations."
         ),
     )
 
@@ -1236,7 +2070,11 @@ def parse_args():
         ),
     )
 
-    return parser.parse_args()
+    return (
+        parser.parse_args(
+            argv
+        )
+    )
 
 
 # =====================================================================
@@ -1244,13 +2082,17 @@ def parse_args():
 # =====================================================================
 
 
-def main():
+def main(
+    argv=None,
+):
     """
     Run the requested visualisation mode.
     """
 
     args = (
-        parse_args()
+        parse_args(
+            argv
+        )
     )
 
     input_path = Path(
@@ -1265,7 +2107,7 @@ def main():
 
 
     # -----------------------------------------------------------------
-    # Time-series mode.
+    # Complete diagnostic time-series mode.
     # -----------------------------------------------------------------
 
     if args.mode == "timeseries":
@@ -1290,6 +2132,127 @@ def main():
         )
 
         animation_object = None
+
+
+    # -----------------------------------------------------------------
+    # Dedicated energy mode.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "energy":
+
+        (
+            x,
+            y,
+            time,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                ENERGY_FIELDS,
+            )
+        )
+
+        figure = (
+            energy_figure(
+                time,
+                fields,
+            )
+        )
+
+        animation_object = None
+
+
+    # -----------------------------------------------------------------
+    # Standalone 3-D surface mode.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "surface":
+
+        validate_surface_field(
+            args.field
+        )
+
+        (
+            x,
+            y,
+            time,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                (
+                    args.field,
+                ),
+            )
+        )
+
+        (
+            figure,
+            animation_object,
+        ) = (
+            surface_animation(
+                x,
+                y,
+                time,
+                fields[
+                    args.field
+                ],
+                args.field,
+                stride=args.stride,
+                interval=args.interval,
+            )
+        )
+
+
+    # -----------------------------------------------------------------
+    # Circulation / quiver mode.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "quiver":
+
+        validate_quiver_field(
+            args.field
+        )
+
+        (
+            x,
+            y,
+            time,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                (
+                    args.field,
+                    "u",
+                    "v",
+                ),
+            )
+        )
+
+        (
+            figure,
+            animation_object,
+        ) = (
+            quiver_animation(
+                x,
+                y,
+                time,
+                fields[
+                    args.field
+                ],
+                fields[
+                    "u"
+                ],
+                fields[
+                    "v"
+                ],
+                args.field,
+                stride=args.stride,
+                arrow_stride=args.arrow_stride,
+                interval=args.interval,
+            )
+        )
 
 
     # -----------------------------------------------------------------
@@ -1327,9 +2290,11 @@ def main():
             )
         )
 
-        speed = np.hypot(
-            u_center,
-            v_center,
+        speed = (
+            np.hypot(
+                u_center,
+                v_center,
+            )
         )
 
         fields = {
@@ -1423,6 +2388,44 @@ def main():
 
 
     # -----------------------------------------------------------------
+    # Dedicated signed Jacobian map.
+    # -----------------------------------------------------------------
+
+    elif args.mode == "jacobian":
+
+        (
+            x,
+            y,
+            time,
+            fields,
+        ) = (
+            load_fields(
+                input_path,
+                (
+                    "signed_jacobian",
+                ),
+            )
+        )
+
+        (
+            figure,
+            animation_object,
+        ) = (
+            animate_panels(
+                x,
+                y,
+                time,
+                fields,
+                (
+                    "signed_jacobian",
+                ),
+                stride=args.stride,
+                interval=args.interval,
+            )
+        )
+
+
+    # -----------------------------------------------------------------
     # Single scalar field.
     # -----------------------------------------------------------------
 
@@ -1466,32 +2469,20 @@ def main():
 
     if args.save is not None:
 
-        output_path = Path(
-            args.save
-        )
-
         if animation_object is None:
 
             figure.savefig(
-                output_path,
-                dpi=150,
+                args.save,
+                dpi=args.dpi,
             )
 
         else:
 
-            frames_per_second = max(
-                1,
-                round(
-                    1000
-                    / args.interval
-                ),
-            )
-
-            animation_object.save(
-                output_path,
-                writer=animation.PillowWriter(
-                    fps=frames_per_second
-                ),
+            save_animation(
+                animation_object,
+                args.save,
+                args.interval,
+                dpi=args.dpi,
             )
 
 
