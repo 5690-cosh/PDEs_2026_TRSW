@@ -1,7 +1,10 @@
 # PDEs_2026_TRSW
 *Project Deadline: 15th December 2026*
 
-Authors/Group members: 
+Author: Gabriella Low Chew Tung
+Description: Numerical Simulation Study for MFC CDT PDEs coursework assignment 2026.
+
+Group members: 
 
 - William Jones
 - Rebecca Lovell
@@ -34,4 +37,6 @@ test_netcdf.py
 test_solid_wall_operators.py
 test_solid_wall_preimplementation_validation.py
 README.m
+
+Microsoft Copilot was used to aid in software development.
 

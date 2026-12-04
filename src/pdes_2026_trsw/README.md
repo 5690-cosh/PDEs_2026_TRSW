@@ -1,770 +1,305 @@
-README_visualisation_update.md
-# Solid-Wall TRSW Visualisation Update
+# TRSW experiment runner and visualisation guide
 
-This update extends the visualisation, diagnostic, and NetCDF-output
-capabilities of the bounded solid-wall Thermal Rotating Shallow-Water
-(TRSW) model.
+This repository runs the frozen bounded thermal rotating shallow-water (TRSW)
+experiment matrix and writes each experiment to a case-specific NetCDF file.
+The production configuration uses a bounded Arakawa C-grid, classical RK4,
+4000 physical integration steps, and 401 retained output states.
 
-The frozen solid-wall problem setup and numerical-design specification
-remains authoritative.
+## 1. Install the environment
 
-The update does **not** change:
+Use a Python environment in the repository directory and install the pinned
+packages:
 
-- the governing TRSW equations;
-- the prognostic variables;
-- the bounded Arakawa C-grid;
-- the solid-wall boundary conditions;
-- the fixed connected thermal trace;
-- the RK4 time integrator;
-- the conservative thickness transport;
-- the momentum discretisation;
-- the frozen independent pre-implementation benchmark.
+    pip install -r requirements.txt
 
-The changes are restricted to:
+The pinned reference environment contains NumPy, netCDF4, Matplotlib, and
+pytest. Before starting a production experiment, run the regression suite:
 
-- additional diagnostics;
-- additional saved NetCDF fields;
-- additional visualisation modes;
-- implementation-dependent tests for those additions.
+    pytest -q
 
----
+The current known-good package result is:
 
-# 1. Revised files
+    62 passed
 
-The visualisation update changes the following Python modules:
+Matplotlib/Pyparsing deprecation warnings may be printed by the installed
+libraries; they are not TRSW test failures.
 
-```text
-diagnostics.py
-saver.py
-visualise.py
+## 2. Select one experiment
 
+Open `parameters.py` and change only the authoritative experiment selector:
 
-and adds the following implementation-dependent tests:
+    case_id = "S0_B0"
 
-test_diagnostics_visualisation.py
-test_netcdf_visualisation.py
-test_visualise.py
+Valid cases are:
 
+| Case | Surface state | Buoyancy state | Role |
+| --- | --- | --- | --- |
+| `S0_B0` | flat, A_xi = 0 | uniform warm | null control |
+| `S0_B1` | flat, A_xi = 0 | weak-gradient cold filament | buoyancy-only control |
+| `S0_B2` | flat, A_xi = 0 | strong-gradient cold filament | buoyancy-only control |
+| `S1_B0` | Gaussian, A_xi = 0.005 | uniform warm | thickness-only control |
+| `S1_B1` | Gaussian, A_xi = 0.005 | weak-gradient cold filament | interacting |
+| `S1_B2` | Gaussian, A_xi = 0.005 | strong-gradient cold filament | interacting |
+| `S2_B0` | Gaussian, A_xi = 0.010 | uniform warm | thickness-only control |
+| `S2_B1` | Gaussian, A_xi = 0.010 | weak-gradient cold filament | interacting |
+| `S2_B2` | Gaussian, A_xi = 0.010 | strong-gradient cold filament | interacting |
 
-The following frozen independent benchmark files must remain unchanged:
+Do not manually edit `surface_mode`, `buoyancy_mode`, `xi_amplitude`, or
+`filament_delta_n` to switch scientific cases. They are derived from
+`case_id`.
 
-test_solid_wall_operators.py
-test_solid_wall_preimplementation_validation.py
+## 3. Run the experiment
 
+From the directory containing the TRSW Python files:
 
-The core model modules are also unchanged by this update:
+    python main.py
 
-parameters.py
-initializer.py
-solid_wall_operators.py
-trsw_rk4.py
-main.py
+`main.py` performs initialization, advances the rolling prognostic state with
+classical four-stage RK4, copies selected completed steps into retained
+history, runs runtime diagnostics, and saves the finished data set.
 
-2. New gradient diagnostics
+The frozen baseline run contract is:
 
-The revised diagnostics save the components and magnitudes of the total-thickness and model-buoyancy gradients.
+| Setting | Value |
+| --- | ---: |
+| scalar grid | 128 x 128 |
+| dt | 0.0025 |
+| final time | 10 |
+| RK4 advances | 4000 |
+| save interval | every 10 steps |
+| saved-state interval | 0.025 |
+| retained states | 401 including t = 0 |
 
-The new fields are:
+The cleaned console output distinguishes the retained `record` from the
+physical `integration_step`. The final retained state is therefore record 400
+at integration step 4000 and t = 10.
 
-D_x
-D_y
-grad_D_magnitude
+### Output location
 
-theta_x
-theta_y
-grad_theta_magnitude
+For the standard numerical configuration the output pattern is:
 
+    experiments/<CASE>/nx128_dt0p0025_save010/trsw_<CASE>.nc
 
-All six fields are scalar-centred and are stored in NetCDF as
+For example, `S0_B1` is written to:
 
-(time, y, x)
+    experiments/S0_B1/nx128_dt0p0025_save010/trsw_S0_B1.nc
 
-2.1 Total-thickness gradient
+The saver creates missing parent directories automatically. By default,
+`overwrite = False`, so an existing result is not silently replaced. If you
+intend to rerun a case into the same path, either preserve/rename the existing
+file or deliberately change the overwrite setting in `parameters.py`.
 
-Total thickness remains
+## 4. Visualise an experiment
 
-D=Dref+ξ.D = D_{\mathrm{ref}} + \xi.
+All visualisation commands use the NetCDF output explicitly:
 
-The saved gradient components are
+    python visualise.py --input PATH_TO_FILE.nc --mode MODE
 
-Dx=∂D∂x,D_x = \frac{\partial D}{\partial x},
+To see every current command-line option:
 
-and
+    python visualise.py --help
 
-Dy=∂D∂y.D_y = \frac{\partial D}{\partial y}.
+### Recommended first plot: complete diagnostic time series
 
-The magnitude is
+    python visualise.py --input experiments/S0_B1/nx128_dt0p0025_save010/trsw_S0_B1.nc --mode timeseries
 
-∣∇D∣=Dx2+Dy2.|\nabla D| = \sqrt{ D_x^2 + D_y^2 }.
+The time-series figure contains five diagnostic panels, including the frozen
+signed circulation measures:
 
-The thickness gradient uses the generic bounded scalar-gradient operator.
+- Gamma+ : domain-integrated positive relative circulation;
+- Gamma- : domain-integrated negative relative circulation;
+- Gamma_net = Gamma+ + Gamma-.
 
-No artificial scalar boundary trace is introduced for DD.
+Save the diagnostics without opening an interactive window:
 
-2.2 Thermal gradient
+    python visualise.py --input experiments/S0_B1/nx128_dt0p0025_save010/trsw_S0_B1.nc --mode timeseries --save S0_B1_diagnostics.png --no-show
 
-The model buoyancy remains
+## 5. Core science visualisations
 
-θ=γ2.\theta = \gamma^2.
+### Thickness and buoyancy gradients
 
-The saved thermal-gradient components are
+Total-thickness gradient magnitude:
 
-θx=∂θ∂x,\theta_x = \frac{\partial\theta}{\partial x},
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field grad_D_magnitude
 
-and
+Thermal/buoyancy gradient magnitude:
 
-θy=∂θ∂y.\theta_y = \frac{\partial\theta}{\partial y}.
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field grad_theta_magnitude
 
-The magnitude is
+Gradient misalignment angle:
 
-∣∇θ∣=θx2+θy2.|\nabla\theta| = \sqrt{ \theta_x^2 + \theta_y^2 }.
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field misalignment_angle
 
-Unlike DD, the thermal field uses the frozen connected geometric boundary trace
+### Thickness-buoyancy interaction
 
-θ∣∂Ω=Cθ.\theta|_{\partial\Omega} = C_\theta.
+Dedicated signed-Jacobian mode:
 
-Therefore the thermal gradient is evaluated using the fixed-trace bounded operator.
+    python visualise.py --input PATH_TO_FILE.nc --mode jacobian
 
-The cell-centred prognostic field gamma is not projected or overwritten.
+Or plot the raw signed Jacobian as a scalar field:
 
-3. Thickness-buoyancy Jacobian
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field signed_jacobian
 
-The signed Jacobian remains
+### Vorticity and circulation structure
 
-J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
+Relative vorticity:
 
-The revised diagnostics calculate this quantity from the same saved gradient components used for
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field relative_vorticity
 
-D_x
-D_y
-theta_x
-theta_y
+Velocity arrows with a background field:
 
+    python visualise.py --input PATH_TO_FILE.nc --mode quiver --field relative_vorticity
 
-so that the saved gradient fields and saved Jacobian remain numerically consistent.
+Reduce the spatial arrow density when needed:
 
-The theoretical TRSW PV source remains
+    python visualise.py --input PATH_TO_FILE.nc --mode quiver --field relative_vorticity --arrow-stride 4
 
-Sq=J(D,θ)2D.S_q = \frac{J(D,\theta)}{2D}.
-4. New energy diagnostics
+Velocity magnitude:
 
-The update implements the frozen-design energy diagnostic
+    python visualise.py --input PATH_TO_FILE.nc --mode speed
 
-E=12∫Ω[ϵD(uc2+vc2)+γ2D2] dA.E = \frac12 \int_\Omega \left[ \epsilon D \left( u_c^2 + v_c^2 \right) + \gamma^2D^2 \right] \,dA.
+### PV diagnostics
 
-The energy is separated into two contributions.
+PV-source field:
 
-4.1 Kinetic contribution
-EK=12∫ΩϵD(uc2+vc2) dA.E_K = \frac12 \int_\Omega \epsilon D \left( u_c^2 + v_c^2 \right) \,dA.
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field pv_source
 
-The saved NetCDF variable is
+Combined PV budget:
 
-energy_kinetic
+    python visualise.py --input PATH_TO_FILE.nc --mode pvbudget
 
-4.2 Thermal/potential contribution
-ET=12∫Ωγ2D2 dA.E_T = \frac12 \int_\Omega \gamma^2D^2 \,dA.
+Combined forcing/interaction diagnostics:
 
-The saved NetCDF variable is
+    python visualise.py --input PATH_TO_FILE.nc --mode forcing
 
-energy_thermal
+### Energy
 
-4.3 Total energy
+    python visualise.py --input PATH_TO_FILE.nc --mode energy
 
-The total diagnostic is
+## 6. Scalar fields available for animation
 
-E=EK+ET.E = E_K + E_T.
+`--mode scalar --field FIELD` accepts:
 
-The saved NetCDF variable is
-
-energy_total
-
-
-The three energy variables are stored as scalar time series:
-
-energy_kinetic(time)
-energy_thermal(time)
-energy_total(time)
-
-
-The implementation does not claim exact discrete energy conservation.
-
-Energy is used as a numerical and physical diagnostic.
-
-5. Scalar-centred velocity used by diagnostics
-
-The model velocity remains stored on the bounded Arakawa C-grid.
-
-The zonal velocity is stored as
-
-u(time, y, x_u)
-
-
-and the meridional velocity as
-
-v(time, y_v, x)
-
-
-For energy and circulation visualisation, velocity is reconstructed at scalar centres using adjacent bounded faces.
-
-For uu,
-
-uc=12(uW+uE).u_c = \frac12 \left( u_W + u_E \right).
-
-For vv,
-
-vc=12(vS+vN).v_c = \frac12 \left( v_S + v_N \right).
-
-No periodic roll or opposite-wall interpolation is used.
-
-6. Revised NetCDF output
-
-The existing staggered NetCDF layout is preserved.
-
-Prognostic variables
-u(time, y, x_u)
-v(time, y_v, x)
-
-xi(time, y, x)
-gamma(time, y, x)
-
-Existing scalar diagnostics
-D
-theta
-theta_rho
-rho
-
-misalignment_angle
-signed_jacobian
-
-relative_vorticity
-total_vorticity
-potential_vorticity
-
-pv_source
-material_pv_tendency
-pv_budget_residual
-
-New scalar gradient diagnostics
-D_x
-D_y
-grad_D_magnitude
-
-theta_x
-theta_y
-grad_theta_magnitude
-
-
-These use
-
-(time, y, x)
-
-
-dimensions.
-
-Existing scalar diagnostic time series
-signed_jacobian_rms
-vorticity_rms
-vorticity_max_abs
-enstrophy
-
-pv_source_rms
-material_pv_tendency_rms
-pv_budget_residual_rms
-
-New energy time series
-energy_kinetic
-energy_thermal
-energy_total
-
-
-These use
-
-(time,)
-
-
-dimensions.
-
-7. Important requirement after installing the update
-
-Existing NetCDF files created by the older saver.py do not contain the new gradient and energy variables.
-
-After replacing
-
-diagnostics.py
-saver.py
-visualise.py
-
-
-rerun the model:
-
-python main.py
-
-
-This regenerates
-
-trsw_cgrid_solid_wall.nc
-
-
-with the new diagnostics.
-
-8. Existing visualisation modes
-
-The following modes remain available.
-
-8.1 Scalar field animation
-
-Example:
-
-python visualise.py --mode scalar --field xi
-
-
-Other examples:
-
-python visualise.py --mode scalar --field D
-
-python visualise.py --mode scalar --field theta
-
-python visualise.py --mode scalar --field relative_vorticity
-
-python visualise.py --mode scalar --field potential_vorticity
-
-
-The newly saved gradient fields can also be displayed:
-
-python visualise.py --mode scalar --field D_x
-
-python visualise.py --mode scalar --field D_y
-
-python visualise.py --mode scalar --field grad_D_magnitude
-
-python visualise.py --mode scalar --field theta_x
-
-python visualise.py --mode scalar --field theta_y
-
-python visualise.py --mode scalar --field grad_theta_magnitude
-
-8.2 Velocity magnitude
-python visualise.py --mode speed
-
-
-The speed is calculated from scalar-centred bounded velocities:
-
-∣u∣=uc2+vc2.|\mathbf u| = \sqrt{ u_c^2 + v_c^2 }.
-8.3 Forcing-response diagnostics
-python visualise.py --mode forcing
-
-
-This displays:
-
-misalignment_angle
-signed_jacobian
-relative_vorticity
-potential_vorticity
-
-
-This mode is useful for examining the sequence
-
-∇D,∇θ→J(D,θ)→PV generation→vorticity/circulation.\nabla D,\nabla\theta \rightarrow J(D,\theta) \rightarrow \text{PV generation} \rightarrow \text{vorticity/circulation}.
-8.4 PV-budget diagnostics
-python visualise.py --mode pvbudget
-
-
-This displays:
-
-pv_source
-material_pv_tendency
-pv_budget_residual
-
-
-The theoretical source and diagnosed material tendency use a comparable signed colour scale.
-
-8.5 Diagnostic time series
-python visualise.py --mode timeseries
-
-
-The revised time-series figure includes:
-
-Jacobian RMS;
-PV-source RMS;
-material-PV-tendency RMS;
-PV-budget-residual RMS;
-vorticity RMS;
-maximum absolute vorticity;
-enstrophy;
-kinetic energy;
-thermal/potential energy;
-total energy.
-9. New 3-D surface mode
-
-Standalone animated 3-D surfaces are now available.
-
-The approved fields are:
-
-xi
-D
-theta
-
-
-No other fields are accepted by surface mode.
-
-9.1 Free-surface displacement
-python visualise.py --mode surface --field xi
-
-
-This displays
-
-ξ(x,y,t).\xi(x,y,t).
-9.2 Total thickness
-python visualise.py --mode surface --field D
-
-
-This displays
-
-D(x,y,t).D(x,y,t).
-9.3 Model buoyancy
-python visualise.py --mode surface --field theta
-
-
-This displays
-
-θ(x,y,t).\theta(x,y,t).
-
-The 3-D surface is intentionally standalone.
-
-The Jacobian is not placed beneath the surface.
-
-10. New signed Jacobian mode
-
-A dedicated two-dimensional signed Jacobian animation is available:
-
-python visualise.py --mode jacobian
-
-
-This displays
-
-J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
-
-The colour scale is:
-
-diverging;
-symmetric about zero;
-centred exactly at zero.
-
-This makes positive and negative thickness-buoyancy interactions directly comparable.
-
-11. New circulation/quiver mode
-
-The revised visualiser can display scalar-centred velocity vectors over a selected scalar background.
-
-The approved backgrounds are:
-
-xi
-D
-relative_vorticity
-
-11.1 Velocity over free-surface displacement
-python visualise.py --mode quiver --field xi
-
-11.2 Velocity over total thickness
-python visualise.py --mode quiver --field D
-
-11.3 Velocity over relative vorticity
-python visualise.py \
-    --mode quiver \
-    --field relative_vorticity
-
-
-The arrows represent
-
-(uc,vc).(u_c,v_c).
-
-They are reconstructed only from adjacent bounded C-grid faces.
-
-11.4 Control arrow density
-
-Use
-
---arrow-stride
-
-
-to reduce the number of arrows.
+- `xi`
+- `gamma`
+- `D`
+- `theta`
+- `theta_rho`
+- `rho`
+- `D_x`, `D_y`
+- `grad_D_magnitude`
+- `theta_x`, `theta_y`
+- `grad_theta_magnitude`
+- `misalignment_angle`
+- `signed_jacobian`
+- `relative_vorticity`
+- `total_vorticity`
+- `potential_vorticity`
+- `pv_source`
+- `material_pv_tendency`
+- `pv_budget_residual`
 
 For example:
 
-python visualise.py \
-    --mode quiver \
-    --field relative_vorticity \
-    --arrow-stride 6
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field theta_rho
 
+## 7. 3-D surface plots
 
-A larger value produces fewer arrows.
+The current 3-D surface mode supports `xi`, `D`, and `theta`.
 
-12. New energy mode
+Free surface:
 
-Plot the three frozen-design energy diagnostics with:
+    python visualise.py --input PATH_TO_FILE.nc --mode surface --field xi
 
-python visualise.py --mode energy
+Total thickness:
 
+    python visualise.py --input PATH_TO_FILE.nc --mode surface --field D
 
-The figure contains:
+Thermal field:
 
-energy_kinetic
-energy_thermal
-energy_total
+    python visualise.py --input PATH_TO_FILE.nc --mode surface --field theta
 
+## 8. Save animations
 
-corresponding to
+Animated modes can be written as GIF or MP4. GIF output uses Matplotlib's
+Pillow writer; MP4 requires FFmpeg to be available on the system.
 
-EK,ET,EK+ET.E_K, \qquad E_T, \qquad E_K+E_T.
+Example GIF:
 
-This mode is intended for examining energy behaviour and drift during numerical-validation studies.
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field relative_vorticity --save relative_vorticity.gif --no-show
 
-13. Animation stride
+Use a larger saved-record stride to reduce the number of animation frames:
 
-Long simulations may contain many saved records.
+    python visualise.py --input PATH_TO_FILE.nc --mode scalar --field relative_vorticity --stride 4 --save relative_vorticity.gif --no-show
 
-Use
+Change playback timing with `--interval` (milliseconds per frame), for example:
 
---stride
+    python visualise.py --input PATH_TO_FILE.nc --mode jacobian --stride 2 --interval 60 --save jacobian.gif --no-show
 
+For MP4, use an `.mp4` output filename instead of `.gif` after installing
+FFmpeg.
 
-to display only every nn-th saved record.
+## 9. Suggested workflow for each case
 
-For example:
+1. Set `case_id` in `parameters.py`.
+2. Run `python main.py`.
+3. Confirm the run reaches `integration_step=4000`, `record=400`, and `t=10`.
+4. Run the complete diagnostic time-series plot.
+5. Inspect the signed Jacobian and relative vorticity.
+6. Inspect `grad_D_magnitude`, `grad_theta_magnitude`, and
+   `misalignment_angle` for the gradient-interaction question.
+7. Inspect `pv_source`/`pvbudget` and the circulation time series.
+8. Save any figures or animations needed for cross-case comparison.
+9. Change only `case_id` and repeat for the next experiment.
 
-python visualise.py \
-    --mode jacobian \
-    --stride 10
+A compact example for `S1_B2` is:
 
+    # In parameters.py: case_id = "S1_B2"
+    python main.py
+    python visualise.py --input experiments/S1_B2/nx128_dt0p0025_save010/trsw_S1_B2.nc --mode timeseries
+    python visualise.py --input experiments/S1_B2/nx128_dt0p0025_save010/trsw_S1_B2.nc --mode jacobian
+    python visualise.py --input experiments/S1_B2/nx128_dt0p0025_save010/trsw_S1_B2.nc --mode scalar --field relative_vorticity
+    python visualise.py --input experiments/S1_B2/nx128_dt0p0025_save010/trsw_S1_B2.nc --mode quiver --field relative_vorticity
 
-The final saved record is retained even when it does not fall exactly on the requested stride.
+## 10. Important safeguards
 
-14. Saving animations
-GIF
+- Do not silently add diffusion, viscosity, relaxation, cooling, forcing,
+  clipping, filtering, MUSCL, or Van Leer reconstruction to the frozen model.
+- The physical wall-normal velocities are constrained exactly to zero.
+- The connected thermal trace is a geometric stencil trace; scalar-centre
+  boundary rows and columns are not overwritten with it.
+- Keep the standard run at 4000 physical RK4 steps and 401 retained states
+  unless intentionally performing a separate numerical-convergence study.
+- A small net circulation does not imply weak circulation: inspect Gamma+ and
+  Gamma- separately because large opposite-signed contributions can cancel in
+  Gamma_net.
+- Preserve existing NetCDF outputs when comparing cases; overwrite protection
+  is enabled specifically to prevent accidental replacement.
 
-Example:
+## 11. Troubleshooting
 
-python visualise.py \
-    --mode surface \
-    --field xi \
-    --save xi_surface.gif \
-    --no-show
+### Output file already exists
 
+If the saver raises `FileExistsError`, the requested NetCDF file already
+exists and `overwrite=False`. Preserve the existing result or deliberately
+change the overwrite policy before rerunning.
 
-GIF output requires Pillow.
+### Visualiser cannot find the file
 
-Install it with:
+Pass the case-specific NetCDF path explicitly with `--input`. The visualiser's
+legacy default filename is not the standard case-specific `experiments/...`
+path produced by the current experiment runner.
 
-python -m pip install pillow
+### MP4 saving fails
 
-MP4
+Install FFmpeg and ensure the `ffmpeg` executable is available on `PATH`, or
+save the animation as GIF instead.
 
-Example:
+### Run the regression suite
 
-python visualise.py \
-    --mode quiver \
-    --field relative_vorticity \
-    --save circulation.mp4 \
-    --no-show
+If a code change causes unexpected behaviour, first run:
 
+    pytest -q
 
-MP4 output requires FFmpeg.
-
-If FFmpeg is unavailable, use GIF output instead.
-
-15. Saving static energy and time-series figures
-
-The energy and timeseries modes produce static figures rather than animations.
-
-For example:
-
-python visualise.py \
-    --mode energy \
-    --save energy.png \
-    --no-show
-
-
-and
-
-python visualise.py \
-    --mode timeseries \
-    --save diagnostics.png \
-    --no-show
-
-16. Recommended visualisation workflow
-
-For a new scientific experiment, a useful sequence is:
-
-Step 1 — inspect the free surface
-python visualise.py --mode surface --field xi
-
-
-and
-
-python visualise.py --mode scalar --field xi
-
-Step 2 — inspect total thickness
-python visualise.py --mode surface --field D
-
-
-and
-
-python visualise.py --mode scalar --field grad_D_magnitude
-
-Step 3 — inspect buoyancy
-python visualise.py --mode surface --field theta
-
-
-and
-
-python visualise.py --mode scalar --field grad_theta_magnitude
-
-Step 4 — inspect thickness-buoyancy interaction
-python visualise.py --mode jacobian
-
-
-and
-
-python visualise.py --mode forcing
-
-Step 5 — inspect circulation
-python visualise.py \
-    --mode quiver \
-    --field relative_vorticity
-
-
-and
-
-python visualise.py --mode speed
-
-Step 6 — inspect the PV budget
-python visualise.py --mode pvbudget
-
-Step 7 — inspect energy behaviour
-python visualise.py --mode energy
-
-Step 8 — inspect complete scalar diagnostics
-python visualise.py --mode timeseries
-
-17. Scientific interpretation
-
-The principal scientific chain remains
-
-ξ→D→∇D,\xi \rightarrow D \rightarrow \nabla D,
-
-together with
-
-θ→∇θ.\theta \rightarrow \nabla\theta.
-
-Their interaction is measured by
-
-J(D,θ)=Dxθy−Dyθx.J(D,\theta) = D_x\theta_y - D_y\theta_x.
-
-The theoretical PV source is
-
-Sq=J(D,θ)2D.S_q = \frac{J(D,\theta)}{2D}.
-
-The resulting dynamical response can then be examined through:
-
-material PV tendency;
-PV-budget residual;
-relative vorticity;
-velocity magnitude;
-velocity vectors;
-enstrophy;
-energy behaviour.
-
-The new visualisation modes are intended to make this chain easier to inspect without changing the underlying model.
-
-18. Verification
-
-After installing the revised modules, run:
-
-python -m pytest -q \
-    test_diagnostics_visualisation.py \
-    test_netcdf_visualisation.py \
-    test_visualise.py
-
-
-Then run the complete project test suite:
-
-python -m pytest -q
-
-
-The frozen independent benchmark files must remain unchanged.
-
-19. What the new tests verify
-test_diagnostics_visualisation.py
-
-Checks:
-
-generic bounded DD gradients;
-fixed-trace bounded θ\theta gradients;
-gradient-magnitude identities;
-Jacobian consistency;
-connected thermal-trace behaviour;
-adjacent-face velocity centring;
-kinetic-energy definition;
-thermal/potential-energy definition;
-total-energy decomposition;
-zero kinetic energy for a resting state.
-test_netcdf_visualisation.py
-
-Checks:
-
-staggered NetCDF dimensions remain unchanged;
-new gradient fields exist;
-gradient fields use (time,y,x);
-energy fields exist;
-energy fields use (time,);
-gradient identities survive the NetCDF round trip;
-energy decomposition survives the NetCDF round trip;
-gradient metadata records the correct bounded operators;
-energy metadata records the frozen definition;
-no periodic wrapping is introduced;
-the connected thermal-trace treatment remains documented.
-test_visualise.py
-
-Checks:
-
-3-D surface mode accepts only xi, D, and theta;
-quiver mode accepts only xi, D, and relative_vorticity;
-scalar-centred velocities use adjacent bounded faces;
-opposite-wall values cannot contaminate local velocity centring;
-the signed Jacobian uses a zero-centred diverging colour scale;
-malformed staggered velocity arrays are rejected.
-20. Verification before scientific interpretation
-
-Passing the unit tests does not by itself establish production-quality numerical convergence.
-
-Before interpreting a parameter experiment scientifically, also check:
-
-exact wall-normal impermeability;
-mass conservation;
-positivity of DD;
-non-negativity and finiteness of γ\gamma;
-spatial grid convergence;
-timestep convergence;
-saved-output convergence for qtq_t;
-PV-budget residual convergence;
-energy drift;
-sensitivity to resolution and timestep.
-
-The energy diagnostic is particularly useful for item 9, but the current centred/RK4 discretisation is not claimed to conserve energy exactly.
-
-21. Frozen implementation rules remain unchanged
-
-This visualisation update must not be interpreted as permission to introduce:
-
-periodic wrapping;
-opposite-wall stencil data;
-no-slip boundary conditions;
-zero-normal thermal-gradient conditions;
-stagewise projection of cell-centred gamma;
-additional physical forcing terms;
-additional energy terms;
-extrapolated cross velocity at constrained wall-normal momentum faces;
-reinterpretation of numerical wall placeholders as physical gradients.
-
-The frozen solid-wall TRSW design remains the authoritative mathematical and numerical specification.
-
+The current validated reference package passes 62 tests. Changes to governing
+physics should not be introduced merely to make a failing test pass.
