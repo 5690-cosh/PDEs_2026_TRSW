@@ -1,6 +1,0 @@
-# TRSW reproducible Python dependencies
-# Versions pinned to the environment in which the 62-test suite passes.
-numpy==1.26.4
-netCDF4==1.7.3
-matplotlib==3.8.4
-pytest==9.2.0
