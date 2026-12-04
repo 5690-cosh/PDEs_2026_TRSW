@@ -216,45 +216,58 @@ if xi_amplitude < 0.0 or not np.isfinite(xi_amplitude):
 
 
 # =====================================================================
-# Frozen physical relative-density states
+# Authoritative marine-heatwave relative-density states
 # =====================================================================
-theta_rho_warm = np.float64(0.010)
-cold_minus_warm_density = np.float64(2.0)
-
-rho_warm = np.float64(
-    rho_ref * (1.0 - theta_rho_warm)
-)
-rho_cold = np.float64(
-    rho_warm + cold_minus_warm_density
-)
-theta_rho_cold = np.float64(
-    (rho_ref - rho_cold) / rho_ref
-)
-delta_theta_rho = np.float64(
-    theta_rho_warm - theta_rho_cold
+# The localized filament represents warm marine-heatwave water, while
+# the reference/background state is the colder ambient ocean. The
+# scientific contrast is prescribed directly in theta_rho space.
+theta_rho_mhw = np.float64(0.010)
+delta_theta_rho = np.float64(0.001)
+theta_rho_ambient = np.float64(
+    theta_rho_mhw - delta_theta_rho
 )
 
-if not (0.0 < theta_rho_cold < theta_rho_warm < 1.0):
+# Corresponding dimensional densities, retained for interpretation and
+# consistency checks.
+rho_mhw = np.float64(
+    rho_ref * (1.0 - theta_rho_mhw)
+)
+rho_ambient = np.float64(
+    rho_ref * (1.0 - theta_rho_ambient)
+)
+ambient_minus_mhw_density = np.float64(
+    rho_ambient - rho_mhw
+)
+
+# Temporary compatibility aliases for modules that still use the old
+# warm/cold names while files are updated one at a time.
+theta_rho_warm = theta_rho_mhw
+theta_rho_cold = theta_rho_ambient
+rho_warm = rho_mhw
+rho_cold = rho_ambient
+
+if not (0.0 < theta_rho_ambient < theta_rho_mhw < 1.0):
     raise ValueError(
-        "Required density ordering failed: "
-        "0 < theta_rho_cold < theta_rho_warm < 1."
+        "Required MHW/ambient ordering failed: "
+        "0 < theta_rho_ambient < theta_rho_mhw < 1."
     )
-if not (rho_warm < rho_cold < rho_ref):
+if not (rho_mhw < rho_ambient < rho_ref):
     raise ValueError(
         "Required density ordering failed: "
-        "rho_warm < rho_cold < rho_ref."
+        "rho_mhw < rho_ambient < rho_ref."
     )
 if not np.isclose(
     delta_theta_rho,
-    cold_minus_warm_density / rho_ref,
+    ambient_minus_mhw_density / rho_ref,
     rtol=0.0,
     atol=1.0e-15,
 ):
     raise ValueError(
-        "The warm-to-cold density and theta_rho contrasts disagree."
+        "The MHW-to-ambient density and theta_rho contrasts disagree."
     )
 
-theta_rho_ref = theta_rho_warm
+# Cold ambient water is the connected/reference thermal state.
+theta_rho_ref = theta_rho_ambient
 
 
 # =====================================================================
@@ -444,7 +457,7 @@ if boundary_tail_max > tau_tail:
 # Fixed connected thermal trace
 # =====================================================================
 C_theta = np.float64(
-    theta_rho_warm / Fr**2
+    theta_rho_ref / Fr**2
 )
 C_gamma = np.float64(
     np.sqrt(C_theta)

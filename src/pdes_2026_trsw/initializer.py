@@ -4,9 +4,9 @@ The initializer constructs the frozen nine-case matrix selected in
 ``parameters.py``:
 
 * S0/S1/S2 select a zero or positive centred Gaussian free surface.
-* B0 selects uniform warm buoyancy.
-* B1/B2 select the same finite cold filament, differing only in the
-  cross-filament transition scale.
+* B0 selects uniform cold ambient buoyancy.
+* B1/B2 select the same finite warm marine-heatwave filament, differing
+  only in the cross-filament transition scale.
 
 The geometric thermal boundary trace is represented separately by
 ``parameters.C_theta`` and ``parameters.C_gamma``. Cell-centred scalar
@@ -276,10 +276,10 @@ def initial_free_surface():
 def initial_theta_rho(return_mask=False):
     """Construct the physical relative-density contrast at t=0.
 
-    B0 is exactly uniform at ``theta_rho_warm``. For B1/B2,
+    B0 is exactly uniform at ``theta_rho_ambient``. For B1/B2,
 
         theta_rho0 =
-            theta_rho_warm - delta_theta_rho * W_fil.
+            theta_rho_ambient + delta_theta_rho * W_fil.
     """
     if not (
         p.theta_rho_warm
@@ -306,13 +306,13 @@ def initial_theta_rho(return_mask=False):
     if p.buoyancy_mode == "B0":
         theta_rho0 = np.full(
             (p.nx, p.ny),
-            p.theta_rho_warm,
+            p.theta_rho_ambient,
             dtype=float,
         )
     else:
         theta_rho0 = (
-            p.theta_rho_warm
-            - p.delta_theta_rho * mask
+            p.theta_rho_ambient
+            + p.delta_theta_rho * mask
         )
 
     if theta_rho0.shape != (p.nx, p.ny):
@@ -439,8 +439,8 @@ def init():
         )
 
         centre_theta_rho = (
-            p.theta_rho_warm
-            - p.delta_theta_rho * centre_mask
+            p.theta_rho_ambient
+            + p.delta_theta_rho * centre_mask
         )
 
         if not np.isclose(
@@ -456,18 +456,18 @@ def init():
 
         if not np.isclose(
             centre_theta_rho,
-            p.theta_rho_cold,
+            p.theta_rho_mhw,
             rtol=0.0,
             atol=1.0e-14,
         ):
             raise ValueError(
                 "The analytic filament centre does not reach "
-                "theta_rho_cold."
+                "theta_rho_mhw."
             )
     else:
         centre_mask = 0.0
         centre_theta_rho = float(
-            p.theta_rho_warm
+            p.theta_rho_ambient
         )
 
     boundary_tail = geometric_boundary_tail_max()
@@ -492,10 +492,10 @@ def init():
 
     if not np.isclose(
         p.C_theta,
-        p.theta_rho_warm / p.Fr**2,
+        p.theta_rho_ambient / p.Fr**2,
     ):
         raise ValueError(
-            "C_theta is inconsistent with the warm boundary trace."
+            "C_theta is inconsistent with the cold ambient boundary trace."
         )
 
     if not np.isclose(

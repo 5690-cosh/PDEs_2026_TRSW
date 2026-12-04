@@ -1,4 +1,4 @@
-"""Frozen nine-case initialization acceptance tests.
+"""Warm-MHW nine-case initialization acceptance tests.
 
 These tests reload parameters/initializer for each case_id so that the
 single-selector configuration path is exercised exactly as a real run would
@@ -52,7 +52,7 @@ def _run_case(case_id, body):
 
 
 @pytest.mark.parametrize("case_id", CASES)
-def test_all_nine_case_ids_map_to_frozen_factors(case_id):
+def test_all_nine_case_ids_map_to_authoritative_factors(case_id):
     surface, buoyancy = case_id.split("_")
     expected_amp = SURFACE_AMPLITUDE[surface]
     expected_delta = DELTA_N[buoyancy]
@@ -93,15 +93,16 @@ assert np.allclose(gamma0**2, theta_rho0 / p.Fr**2, rtol=0.0, atol=5e-15)
         body += "assert np.array_equal(xi0, np.zeros_like(xi0))\n"
     if buoyancy == "B0":
         body += """
-assert np.array_equal(theta_rho0, np.full_like(theta_rho0, p.theta_rho_warm))
+assert np.array_equal(theta_rho0, np.full_like(theta_rho0, p.theta_rho_ambient))
 assert p.filament_delta_n is None
 """
     else:
         body += """
 assert np.isclose(initmod.filament_mask(0.0, 0.0), 1.0, rtol=0.0, atol=1e-14)
 assert initmod.geometric_boundary_tail_max() <= p.tau_tail
-centre_theta = p.theta_rho_warm - p.delta_theta_rho * initmod.filament_mask(0.0, 0.0)
-assert np.isclose(centre_theta, p.theta_rho_cold, rtol=0.0, atol=1e-14)
+centre_theta = p.theta_rho_ambient + p.delta_theta_rho * initmod.filament_mask(0.0, 0.0)
+assert np.isclose(centre_theta, p.theta_rho_mhw, rtol=0.0, atol=1e-14)
+assert centre_theta > p.theta_rho_ambient
 """
     _run_case(case_id, body)
 
@@ -113,14 +114,19 @@ assert p.xi_sigma == 0.75
 assert p.filament_length == 3.5
 assert p.filament_width == 1.2
 assert p.filament_delta_s == 0.30
-assert p.theta_rho_warm == 0.010
-assert np.isclose(p.delta_theta_rho, 2.0 / 1025.0, rtol=0.0, atol=1e-15)
+assert p.theta_rho_mhw == 0.010
+assert np.isclose(p.theta_rho_ambient, 0.009, rtol=0.0, atol=1e-15)
+assert np.isclose(p.delta_theta_rho, 0.001, rtol=0.0, atol=1e-15)
+assert np.isclose(p.rho_mhw, 1014.750, rtol=0.0, atol=1e-12)
+assert np.isclose(p.rho_ambient, 1015.775, rtol=0.0, atol=1e-12)
+assert np.isclose(p.ambient_minus_mhw_density, 1.025, rtol=0.0, atol=1e-12)
+assert np.isclose(p.theta_rho_ref, p.theta_rho_ambient, rtol=0.0, atol=1e-15)
 """
         for surface in ("S0", "S1", "S2"):
             _run_case(f"{surface}_{buoyancy}", body)
 
 
-def test_buoyancy_factor_isolation_and_frozen_geometry():
+def test_buoyancy_factor_isolation_and_authoritative_geometry():
     for surface in ("S0", "S1", "S2"):
         common = """
 assert p.filament_center_x == 0.0
@@ -131,9 +137,10 @@ assert p.filament_width == 1.2
 assert p.filament_delta_s == 0.30
 assert p.filament_x1 == -1.75 and p.filament_x2 == 1.75
 assert p.filament_y1 == -0.60 and p.filament_y2 == 0.60
-assert p.theta_rho_warm == 0.010
-assert np.isclose(p.theta_rho_cold, (1025.0 - 1016.75) / 1025.0, rtol=0.0, atol=1e-15)
-assert np.isclose(p.delta_theta_rho, 2.0 / 1025.0, rtol=0.0, atol=1e-15)
+assert p.theta_rho_mhw == 0.010
+assert np.isclose(p.theta_rho_ambient, 0.009, rtol=0.0, atol=1e-15)
+assert np.isclose(p.delta_theta_rho, 0.001, rtol=0.0, atol=1e-15)
+assert p.theta_rho_mhw > p.theta_rho_ambient
 """
         _run_case(f"{surface}_B0", common + "assert p.filament_delta_n is None\n")
         _run_case(f"{surface}_B1", common + "assert p.filament_delta_n == 0.40\n")
