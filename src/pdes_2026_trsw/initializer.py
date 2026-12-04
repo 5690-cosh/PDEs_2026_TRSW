@@ -282,23 +282,23 @@ def initial_theta_rho(return_mask=False):
             theta_rho_ambient + delta_theta_rho * W_fil.
     """
     if not (
-        p.theta_rho_warm
-        > p.theta_rho_cold
+        p.theta_rho_mhw
+        > p.theta_rho_ambient
         > 0.0
     ):
         raise ValueError(
             "Required ordering "
-            "theta_rho_warm > theta_rho_cold > 0 failed."
+            "theta_rho_mhw > theta_rho_ambient > 0 failed."
         )
 
     if not (
-        p.rho_warm
-        < p.rho_cold
+        p.rho_mhw
+        < p.rho_ambient
         < p.rho_ref
     ):
         raise ValueError(
             "Required ordering "
-            "rho_warm < rho_cold < rho_ref failed."
+            "rho_mhw < rho_ambient < rho_ref failed."
         )
 
     mask = filament_mask()
@@ -339,12 +339,12 @@ def initial_theta_rho(return_mask=False):
             theta_rho0,
             np.full_like(
                 theta_rho0,
-                p.theta_rho_warm,
+                p.theta_rho_ambient,
             ),
         )
     ):
         raise ValueError(
-            "B0 must be exactly uniform at theta_rho_warm."
+            "B0 must be exactly uniform at theta_rho_ambient."
         )
 
     if return_mask:
