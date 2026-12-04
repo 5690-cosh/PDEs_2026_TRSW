@@ -876,3 +876,53 @@ def test_resting_state_energy_has_zero_kinetic_component():
         ],
     )
 
+
+# =====================================================================
+# Frozen signed circulation diagnostics
+# =====================================================================
+
+
+def test_circulation_components_mixed_sign_and_cell_area_scaling():
+    zeta = np.array([[2.0, -1.0], [0.0, -3.0]])
+    result = dg.circulation_components(zeta, dx=0.5, dy=2.0)
+    assert result["circulation_positive"] == 2.0
+    assert result["circulation_negative"] == -4.0
+    assert result["circulation_net"] == -2.0
+    assert result["circulation_net"] == (
+        result["circulation_positive"] + result["circulation_negative"]
+    )
+
+
+def test_circulation_components_positive_negative_and_zero_fields():
+    positive = np.array([[1.0, 2.0], [3.0, 4.0]])
+    pos = dg.circulation_components(positive, dx=0.25, dy=0.5)
+    assert np.isclose(pos["circulation_positive"], 1.25)
+    assert pos["circulation_negative"] == 0.0
+    assert pos["circulation_net"] == pos["circulation_positive"]
+
+    negative = -positive
+    neg = dg.circulation_components(negative, dx=0.25, dy=0.5)
+    assert neg["circulation_positive"] == 0.0
+    assert np.isclose(neg["circulation_negative"], -1.25)
+    assert neg["circulation_net"] == neg["circulation_negative"]
+
+    zero = dg.circulation_components(np.zeros((3, 4)), dx=0.4, dy=0.6)
+    assert zero == {
+        "circulation_positive": 0.0,
+        "circulation_negative": 0.0,
+        "circulation_net": 0.0,
+    }
+
+
+def test_scalar_metrics_uses_frozen_circulation_components():
+    zeta = np.array([[4.0, -2.0], [-1.0, 0.5]])
+    jacobian = np.zeros_like(zeta)
+    source = np.zeros_like(zeta)
+    expected = dg.circulation_components(zeta, dx=0.3, dy=0.7)
+    metrics = dg.scalar_metrics(
+        jacobian, zeta, source, dx=0.3, dy=0.7
+    )
+    for name, value in expected.items():
+        assert np.isclose(metrics[name], value, rtol=0.0, atol=0.0)
+    assert metrics["circulation_positive"] >= 0.0
+    assert metrics["circulation_negative"] <= 0.0

@@ -4,8 +4,9 @@ storage for the bounded TRSW model.
 
 Manual workflow
 ---------------
-Before each run, edit only the clearly marked EXPERIMENT SETTINGS block.
-The scientific case selectors derive all case-dependent numerical values.
+Before each primary run, edit only ``case_id`` in the clearly marked
+EXPERIMENT SETTINGS block. The surface and buoyancy modes, and all
+case-dependent numerical values, are derived from that single identifier.
 
 The model contract is unchanged:
     prognostic state = (u, v, xi, gamma)
@@ -35,10 +36,9 @@ import numpy as np
 # =====================================================================
 # EXPERIMENT SETTINGS -- EDIT THESE BEFORE EACH RUN
 # =====================================================================
-# Valid scientific case IDs are S0_B0 through S2_B2.
+# Select exactly one of the nine frozen scientific cases.  This is the
+# only scientific selector that should be edited between primary runs.
 case_id = "S0_B0"
-surface_mode = "S0"
-buoyancy_mode = "B0"
 
 # Numerical rerun controls. These are common to the nine primary cases,
 # but may be changed deliberately for convergence studies.
@@ -57,25 +57,21 @@ overwrite = False
 # =====================================================================
 _VALID_SURFACE_MODES = ("S0", "S1", "S2")
 _VALID_BUOYANCY_MODES = ("B0", "B1", "B2")
+_VALID_CASE_IDS = tuple(
+    f"{surface}_{buoyancy}"
+    for surface in _VALID_SURFACE_MODES
+    for buoyancy in _VALID_BUOYANCY_MODES
+)
 
-if surface_mode not in _VALID_SURFACE_MODES:
+if not isinstance(case_id, str):
+    raise TypeError("case_id must be a string.")
+if case_id not in _VALID_CASE_IDS:
     raise ValueError(
-        f"surface_mode must be one of {_VALID_SURFACE_MODES}; "
-        f"got {surface_mode!r}."
+        f"case_id must be one of {_VALID_CASE_IDS}; got {case_id!r}."
     )
 
-if buoyancy_mode not in _VALID_BUOYANCY_MODES:
-    raise ValueError(
-        f"buoyancy_mode must be one of {_VALID_BUOYANCY_MODES}; "
-        f"got {buoyancy_mode!r}."
-    )
-
-_expected_case_id = f"{surface_mode}_{buoyancy_mode}"
-if case_id != _expected_case_id:
-    raise ValueError(
-        "case_id is inconsistent with the selected modes: "
-        f"expected {_expected_case_id!r}, got {case_id!r}."
-    )
+# Derived selectors.  Do not edit these independently.
+surface_mode, buoyancy_mode = case_id.split("_")
 
 _SURFACE_AMPLITUDES = {
     "S0": 0.0,

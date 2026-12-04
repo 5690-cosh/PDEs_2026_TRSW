@@ -70,6 +70,8 @@ No periodic wrapping is used.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from netCDF4 import Dataset
@@ -127,6 +129,9 @@ SCALAR_DIAGNOSTICS = (
     "vorticity_rms",
     "vorticity_max_abs",
     "enstrophy",
+    "circulation_positive",
+    "circulation_negative",
+    "circulation_net",
     "pv_source_rms",
     "material_pv_tendency_rms",
     "pv_budget_residual_rms",
@@ -267,9 +272,19 @@ def data_saver(
 
         filename = p.fname
 
-    filename = str(
-        filename
-    )
+    filename = Path(filename).expanduser()
+
+    # Create the case/numerical-variant directory before NetCDF opens the
+    # file.  This is deliberately output handling only; it does not alter
+    # model state or experiment parameters.
+    filename.parent.mkdir(parents=True, exist_ok=True)
+
+    if filename.exists() and not bool(p.overwrite):
+        raise FileExistsError(
+            f"Refusing to overwrite existing TRSW output: {filename}"
+        )
+
+    filename = str(filename)
 
 
     # -----------------------------------------------------------------
@@ -912,6 +927,15 @@ def data_saver(
             "enstrophy": (
                 "domain-integrated relative enstrophy"
             ),
+            "circulation_positive": (
+                "domain-integrated positive relative circulation"
+            ),
+            "circulation_negative": (
+                "domain-integrated negative relative circulation"
+            ),
+            "circulation_net": (
+                "net domain-integrated relative circulation"
+            ),
             "pv_source_rms": (
                 "RMS theoretical PV source"
             ),
@@ -1134,6 +1158,58 @@ def data_saver(
         # =============================================================
         # Scalar model parameters
         # =============================================================
+
+        # =============================================================
+        # Frozen experiment identity and run contract
+        # =============================================================
+
+        text_attributes = {
+            "case_id": p.case_id,
+            "surface_mode": p.surface_mode,
+            "buoyancy_mode": p.buoyancy_mode,
+            "filament_active": str(bool(p.filament_active)),
+            "filament_delta_n": (
+                "not_applicable"
+                if p.filament_delta_n is None
+                else format(float(p.filament_delta_n), ".17g")
+            ),
+            "overwrite_requested": str(bool(p.overwrite)),
+        }
+        dataset.setncatts(text_attributes)
+
+        frozen_attributes = {
+            "xi_amplitude": p.xi_amplitude,
+            "xi_sigma": p.xi_sigma,
+            "filament_center_x": p.filament_center_x,
+            "filament_center_y": p.filament_center_y,
+            "filament_orientation": p.filament_orientation,
+            "filament_length": p.filament_length,
+            "filament_width": p.filament_width,
+            "filament_delta_s": p.filament_delta_s,
+            "rho_ref": p.rho_ref,
+            "rho_warm": p.rho_warm,
+            "rho_cold": p.rho_cold,
+            "theta_rho_warm": p.theta_rho_warm,
+            "theta_rho_cold": p.theta_rho_cold,
+            "delta_theta_rho": p.delta_theta_rho,
+            "nx": p.nx,
+            "ny": p.ny,
+            "epsilon": p.epsilon,
+            "Fr": p.Fr,
+            "f0": p.f0,
+            "D_ref": p.D_ref,
+            "dt": p.dt,
+            "t_end": p.t_end,
+            "n_steps": p.n_steps,
+            "save_every": p.save_every,
+            "dt_save": p.dt_save,
+            "n_saved_records": p.n_saved_records,
+            "tau_tail": p.tau_tail,
+            "boundary_tail_max": p.boundary_tail_max,
+            "C_theta": p.C_theta,
+            "C_gamma": p.C_gamma,
+        }
+        dataset.setncatts(frozen_attributes)
 
         scalar_attributes = (
             (

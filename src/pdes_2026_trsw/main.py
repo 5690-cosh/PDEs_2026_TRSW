@@ -633,71 +633,60 @@ def main():
     # Time integration.
     # -----------------------------------------------------------------
 
-    for ts in range(
-        p.nt - 1
-    ):
+    current_state = (
+        p.u[:, :, 0].copy(),
+        p.v[:, :, 0].copy(),
+        p.xi[:, :, 0].copy(),
+        p.gamma[:, :, 0].copy(),
+    )
+    saved_record = 0
 
-        rk4(
-            ts
+    for step in range(p.n_steps):
+        current_state = rk4(
+            *current_state, dt=p.dt, step=step
         )
+        completed_step = step + 1
 
-        completed_step = (
-            ts + 1
-        )
-
-
-        # -------------------------------------------------------------
-        # Runtime diagnostic interval.
-        # -------------------------------------------------------------
+        if completed_step % p.save_every == 0:
+            saved_record += 1
+            if saved_record >= p.n_saved_records:
+                raise RuntimeError(
+                    "Retained-state index exceeded allocated history."
+                )
+            p.u[:, :, saved_record] = current_state[0]
+            p.v[:, :, saved_record] = current_state[1]
+            p.xi[:, :, saved_record] = current_state[2]
+            p.gamma[:, :, saved_record] = current_state[3]
 
         if (
-            completed_step
-            % p.terminal_diagnostic_interval
-            == 0
-            or completed_step
-            == p.nt - 1
+            completed_step % p.terminal_diagnostic_interval == 0
+            or completed_step == p.n_steps
         ):
-
-            summary = (
-                console_summary(
-                    completed_step,
-                    reference_mass=reference_mass,
+            if completed_step % p.save_every != 0:
+                raise RuntimeError(
+                    "Runtime diagnostics must coincide with retained states."
                 )
+            summary = console_summary(
+                saved_record, reference_mass=reference_mass
             )
-
-
-            # ---------------------------------------------------------
-            # These checks do not alter the model.
-            #
-            # They stop a run that has left the admissible numerical
-            # regime.
-            # ---------------------------------------------------------
-
-            if not summary[
-                "finite"
-            ]:
-
+            if not summary["finite"]:
                 raise FloatingPointError(
                     "The model state became non-finite."
                 )
-
-            if not summary[
-                "admissible"
-            ]:
-
+            if not summary["admissible"]:
                 raise FloatingPointError(
-                    "The model state violated the admissibility "
-                    "conditions."
+                    "The model state violated the admissibility conditions."
                 )
-
-            if summary[
-                "wall_normal_velocity_error"
-            ] != 0.0:
-
+            if summary["wall_normal_velocity_error"] != 0.0:
                 raise FloatingPointError(
                     "Exact wall-normal impermeability was violated."
                 )
 
+    if saved_record != p.n_saved_records - 1:
+        raise RuntimeError(
+            "Wrong number of retained states: "
+            f"expected {p.n_saved_records}, got {saved_record + 1}."
+        )
 
     # -----------------------------------------------------------------
     # Final mass report.

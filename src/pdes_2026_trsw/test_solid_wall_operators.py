@@ -469,8 +469,12 @@ def test_impermeability_exact_and_idempotent():
     )
 
 
-def test_interpolations_affine_exact_including_boundaries():
-    """Bounded interpolation should reproduce affine fields exactly."""
+def test_interpolations_affine_exact_on_active_faces():
+    """Affine interpolation is exact where interpolated face values are active.
+
+    The no-trace outer scalar-to-u/v entries are documented placeholders on
+    constrained wall-normal faces, not physical interpolation targets.
+    """
 
     n = 24
 
@@ -533,17 +537,27 @@ def test_interpolations_affine_exact_including_boundaries():
         - 4.0 * Yv
     )
 
+    # Interior u/v faces are dynamically active and must be affine exact.
     assert np.allclose(
-        scalar_u,
-        exact_u,
+        scalar_u[1:-1, :],
+        exact_u[1:-1, :],
         atol=2.0e-14,
     )
 
     assert np.allclose(
-        scalar_v,
-        exact_v,
+        scalar_v[:, 1:-1],
+        exact_v[:, 1:-1],
         atol=2.0e-14,
     )
+
+    # Without a geometric trace, scalar_to_u/v deliberately copy the nearest
+    # scalar centre into constrained outer wall-normal placeholder entries.
+    # Test that documented contract explicitly instead of interpreting those
+    # placeholders as physical boundary interpolation values.
+    assert np.array_equal(scalar_u[0, :], scalar[0, :])
+    assert np.array_equal(scalar_u[-1, :], scalar[-1, :])
+    assert np.array_equal(scalar_v[:, 0], scalar[:, 0])
+    assert np.array_equal(scalar_v[:, -1], scalar[:, -1])
 
     # -------------------------------------------------------------
     # Affine staggered velocity fields.
@@ -603,25 +617,29 @@ def test_interpolations_affine_exact_including_boundaries():
         u
     )
 
+    exact_v_at_u = (
+        -2.0 + 4.0 * Xu - 5.0 * Yu
+    )
+    exact_u_at_v = (
+        1.0 + 2.0 * Xv + 3.0 * Yv
+    )
+
+    # Cross velocities are affine exact only on the active target faces.
     assert np.allclose(
-        v_at_u,
-        (
-            -2.0
-            + 4.0 * Xu
-            - 5.0 * Yu
-        ),
+        v_at_u[1:-1, :],
+        exact_v_at_u[1:-1, :],
+        atol=5.0e-14,
+    )
+    assert np.allclose(
+        u_at_v[:, 1:-1],
+        exact_u_at_v[:, 1:-1],
         atol=5.0e-14,
     )
 
-    assert np.allclose(
-        u_at_v,
-        (
-            1.0
-            + 2.0 * Xv
-            + 3.0 * Yv
-        ),
-        atol=5.0e-14,
-    )
+    # Target wall-normal faces are constrained degrees of freedom, and their
+    # cross-velocity entries are documented exact-zero placeholders.
+    assert np.array_equal(v_at_u[[0, -1], :], np.zeros_like(v_at_u[[0, -1], :]))
+    assert np.array_equal(u_at_v[:, [0, -1]], np.zeros_like(u_at_v[:, [0, -1]]))
 
 
 def test_flux_divergence_telescopes_to_zero():

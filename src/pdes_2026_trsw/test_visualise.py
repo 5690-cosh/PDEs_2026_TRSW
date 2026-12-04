@@ -672,3 +672,86 @@ def test_velocity_centring_rejects_incompatible_shapes():
         )
 
 
+
+# =====================================================================
+# Frozen circulation time-series visualization contract
+# =====================================================================
+
+
+def _manufactured_time_series_fields(time):
+    """Return complete scalar-series input for ``plot_time_series``."""
+    n = len(time)
+    zeros = np.zeros(n, dtype=float)
+    ones = np.ones(n, dtype=float)
+    fields = {name: zeros.copy() for name in vz.TIME_SERIES_FIELDS}
+    fields["energy_kinetic"] = ones.copy()
+    fields["energy_thermal"] = 2.0 * ones
+    fields["energy_total"] = 3.0 * ones
+    fields["circulation_positive"] = np.array([0.0, 1.0, 2.0, 3.0])[:n]
+    fields["circulation_negative"] = -np.array([0.0, 0.5, 1.0, 1.5])[:n]
+    fields["circulation_net"] = (
+        fields["circulation_positive"] + fields["circulation_negative"]
+    )
+    return fields
+
+
+def test_timeseries_field_contract_includes_frozen_circulation():
+    """The visualizer must request all three saved circulation series."""
+    circulation_names = (
+        "circulation_positive",
+        "circulation_negative",
+        "circulation_net",
+    )
+    for name in circulation_names:
+        assert name in vz.TIME_SERIES_FIELDS
+        assert vz.TIME_SERIES_FIELDS.count(name) == 1
+
+
+def test_plot_time_series_has_signed_circulation_panel():
+    """The diagnostic figure must expose positive, negative and net curves."""
+    time = np.arange(4, dtype=float)
+    fields = _manufactured_time_series_fields(time)
+    figure = vz.plot_time_series(time, fields)
+
+    try:
+        assert len(figure.axes) == 5
+        circulation_axis = figure.axes[3]
+        assert circulation_axis.get_ylabel() == "circulation"
+
+        labelled_lines = {
+            line.get_label(): np.asarray(line.get_ydata(), dtype=float)
+            for line in circulation_axis.get_lines()
+            if not line.get_label().startswith("_")
+        }
+
+        assert r"$\Gamma_+$" in labelled_lines
+        assert r"$\Gamma_-$" in labelled_lines
+        assert r"$\Gamma_{\mathrm{net}}$" in labelled_lines
+        assert np.allclose(
+            labelled_lines[r"$\Gamma_+$"], fields["circulation_positive"]
+        )
+        assert np.allclose(
+            labelled_lines[r"$\Gamma_-$"], fields["circulation_negative"]
+        )
+        assert np.allclose(
+            labelled_lines[r"$\Gamma_{\mathrm{net}}$"],
+            fields["circulation_net"],
+        )
+        assert np.all(fields["circulation_positive"] >= 0.0)
+        assert np.all(fields["circulation_negative"] <= 0.0)
+        assert np.allclose(
+            fields["circulation_net"],
+            fields["circulation_positive"] + fields["circulation_negative"],
+        )
+
+        # A zero reference line belongs to the circulation panel only as
+        # a visual aid; it must not replace any of the three saved curves.
+        zero_lines = [
+            np.asarray(line.get_ydata(), dtype=float)
+            for line in circulation_axis.get_lines()
+            if line.get_label().startswith("_")
+        ]
+        assert any(np.allclose(line, 0.0) for line in zero_lines)
+    finally:
+        import matplotlib.pyplot as plt
+        plt.close(figure)

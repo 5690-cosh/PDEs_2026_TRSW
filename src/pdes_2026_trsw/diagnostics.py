@@ -1130,6 +1130,49 @@ def material_pv_tendency(
 
 
 # =====================================================================
+# Frozen signed circulation diagnostics
+# =====================================================================
+
+
+def circulation_components(
+    zeta,
+    dx=None,
+    dy=None,
+):
+    """Return positive, negative, and net circulation from relative vorticity.
+
+    The frozen experiment definition is
+
+        Gamma_plus  = integral max(zeta, 0) dA,
+        Gamma_minus = integral min(zeta, 0) dA,
+        Gamma_net   = Gamma_plus + Gamma_minus.
+
+    Gamma_plus is non-negative and Gamma_minus is non-positive.  The
+    supplied ``zeta`` must be the existing scalar-centred relative-vorticity
+    diagnostic; this routine does not recompute vorticity with a different
+    discretization.
+    """
+    dx, dy = _spacing(dx, dy)
+    zeta = np.asarray(zeta, dtype=float)
+
+    if zeta.ndim != 2:
+        raise ValueError("zeta must be a two-dimensional scalar-centred field.")
+    if not np.all(np.isfinite(zeta)):
+        raise FloatingPointError("zeta contains non-finite values.")
+
+    cell_area = dx * dy
+    gamma_plus = float(np.sum(np.maximum(zeta, 0.0)) * cell_area)
+    gamma_minus = float(np.sum(np.minimum(zeta, 0.0)) * cell_area)
+    gamma_net = float(gamma_plus + gamma_minus)
+
+    return {
+        "circulation_positive": gamma_plus,
+        "circulation_negative": gamma_minus,
+        "circulation_net": gamma_net,
+    }
+
+
+# =====================================================================
 # Scalar diagnostic metrics
 # =====================================================================
 
@@ -1190,6 +1233,12 @@ def scalar_metrics(
         dtype=float,
     )
 
+    circulation = circulation_components(
+        zeta,
+        dx,
+        dy,
+    )
+
     metrics = {
         "signed_jacobian_rms": (
             rms(
@@ -1225,6 +1274,9 @@ def scalar_metrics(
                 source
             )
         ),
+        "circulation_positive": circulation["circulation_positive"],
+        "circulation_negative": circulation["circulation_negative"],
+        "circulation_net": circulation["circulation_net"],
     }
 
     if tendency is not None:

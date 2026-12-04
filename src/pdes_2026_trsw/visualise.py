@@ -188,6 +188,9 @@ TIME_SERIES_FIELDS = (
     "vorticity_rms",
     "vorticity_max_abs",
     "enstrophy",
+    "circulation_positive",
+    "circulation_negative",
+    "circulation_net",
     "pv_source_rms",
     "material_pv_tendency_rms",
     "pv_budget_residual_rms",
@@ -1727,7 +1730,8 @@ def plot_time_series(
     """
     Plot the saved scalar diagnostic time series.
 
-    The fourth panel contains the frozen-design energy decomposition.
+    The fourth panel shows the frozen signed circulation components,
+    and the fifth panel contains the frozen-design energy decomposition.
     """
 
     time = np.asarray(
@@ -1737,11 +1741,11 @@ def plot_time_series(
 
     figure, axes = (
         plt.subplots(
-            4,
+            5,
             1,
             figsize=(
                 10,
-                13,
+                16,
             ),
             sharex=True,
             constrained_layout=True,
@@ -1825,51 +1829,46 @@ def plot_time_series(
 
 
     # -----------------------------------------------------------------
+    # Frozen signed circulation components.
+    # -----------------------------------------------------------------
+
+    for name, label in (
+        ("circulation_positive", r"$\Gamma_+$"),
+        ("circulation_negative", r"$\Gamma_-$"),
+        ("circulation_net", r"$\Gamma_{\mathrm{net}}$"),
+    ):
+        axes[3].plot(
+            time,
+            fields[name],
+            label=label,
+        )
+
+    axes[3].axhline(0.0, color="black", linewidth=0.8, alpha=0.5)
+    axes[3].set_ylabel("circulation")
+
+
+    # -----------------------------------------------------------------
     # Energy.
     # -----------------------------------------------------------------
 
-    axes[
-        3
-    ].plot(
+    axes[4].plot(
         time,
-        fields[
-            "energy_kinetic"
-        ],
+        fields["energy_kinetic"],
         label="kinetic",
     )
-
-    axes[
-        3
-    ].plot(
+    axes[4].plot(
         time,
-        fields[
-            "energy_thermal"
-        ],
+        fields["energy_thermal"],
         label="thermal/potential",
     )
-
-    axes[
-        3
-    ].plot(
+    axes[4].plot(
         time,
-        fields[
-            "energy_total"
-        ],
+        fields["energy_total"],
         label="total",
         linewidth=2.0,
     )
-
-    axes[
-        3
-    ].set_ylabel(
-        "energy"
-    )
-
-    axes[
-        3
-    ].set_xlabel(
-        "time"
-    )
+    axes[4].set_ylabel("energy")
+    axes[4].set_xlabel("time")
 
 
     # -----------------------------------------------------------------

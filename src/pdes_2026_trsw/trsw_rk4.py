@@ -1017,367 +1017,68 @@ def _enforce_state_impermeability(
 # =====================================================================
 
 
-def rk4(
-    ts,
-):
+def rk4(u, v, xi, gamma, dt=None, step=None):
+    """Advance one explicit state by one classical four-stage RK4 step.
+
+    This routine does not read or write retained histories. The driver owns
+    the 4000-step loop and copies only selected states into the 401-record
+    histories required by the frozen experiment design.
     """
-    Advance one timestep using classical four-stage RK4.
-
-    Parameters
-    ----------
-    ts
-        Current history index.
-
-    The completed state is written to history index ts + 1.
-
-    Boundary contract
-    -----------------
-    Every RHS evaluation receives a state with exact wall-normal
-    impermeability.
-
-    Every RHS returns exact zero wall-normal velocity tendencies.
-
-    The completed RK4 state is constrained again before storage.
-
-    gamma is never projected to enforce the thermal boundary condition.
-    """
-
-    if ts < 0:
-        raise IndexError(
-            "ts must be non-negative."
-        )
-
-    if ts >= (
-        p.nt - 1
+    if dt is None:
+        dt = p.dt
+    dt = float(dt)
+    if not np.isfinite(dt) or dt <= 0.0:
+        raise ValueError("dt must be finite and strictly positive.")
+    if step is not None and (
+        not isinstance(step, (int, np.integer)) or step < 0
     ):
-        raise IndexError(
-            "rk4 requires ts < nt - 1."
-        )
+        raise ValueError("step must be a non-negative integer or None.")
+    label = "unknown" if step is None else str(int(step) + 1)
 
-
-    # -----------------------------------------------------------------
-    # Initial state.
-    # -----------------------------------------------------------------
-
-    state_0 = (
-        p.u[
-            :,
-            :,
-            ts,
-        ].copy(),
-        p.v[
-            :,
-            :,
-            ts,
-        ].copy(),
-        p.xi[
-            :,
-            :,
-            ts,
-        ].copy(),
-        p.gamma[
-            :,
-            :,
-            ts,
-        ].copy(),
+    state_0 = _enforce_state_impermeability((
+        np.asarray(u, dtype=float).copy(),
+        np.asarray(v, dtype=float).copy(),
+        np.asarray(xi, dtype=float).copy(),
+        np.asarray(gamma, dtype=float).copy(),
+    ))
+    k1 = solve(*state_0)
+    state_2 = _enforce_state_impermeability(
+        _state_plus_tendency(state_0, k1, 0.5 * dt)
     )
-
-    state_0 = (
-        _enforce_state_impermeability(
-            state_0
-        )
+    k2 = solve(*state_2)
+    state_3 = _enforce_state_impermeability(
+        _state_plus_tendency(state_0, k2, 0.5 * dt)
     )
-
-
-    # -----------------------------------------------------------------
-    # Stage 1.
-    # -----------------------------------------------------------------
-
-    k1 = (
-        solve(
-            *state_0
-        )
+    k3 = solve(*state_3)
+    state_4 = _enforce_state_impermeability(
+        _state_plus_tendency(state_0, k3, dt)
     )
-
-
-    # -----------------------------------------------------------------
-    # Stage 2.
-    # -----------------------------------------------------------------
-
-    state_2 = (
-        _state_plus_tendency(
-            state_0,
-            k1,
-            0.5
-            * p.dt,
-        )
-    )
-
-    state_2 = (
-        _enforce_state_impermeability(
-            state_2
-        )
-    )
-
-    k2 = (
-        solve(
-            *state_2
-        )
-    )
-
-
-    # -----------------------------------------------------------------
-    # Stage 3.
-    # -----------------------------------------------------------------
-
-    state_3 = (
-        _state_plus_tendency(
-            state_0,
-            k2,
-            0.5
-            * p.dt,
-        )
-    )
-
-    state_3 = (
-        _enforce_state_impermeability(
-            state_3
-        )
-    )
-
-    k3 = (
-        solve(
-            *state_3
-        )
-    )
-
-
-    # -----------------------------------------------------------------
-    # Stage 4.
-    # -----------------------------------------------------------------
-
-    state_4 = (
-        _state_plus_tendency(
-            state_0,
-            k3,
-            p.dt,
-        )
-    )
-
-    state_4 = (
-        _enforce_state_impermeability(
-            state_4
-        )
-    )
-
-    k4 = (
-        solve(
-            *state_4
-        )
-    )
-
-
-    # -----------------------------------------------------------------
-    # Classical RK4 combination.
-    # -----------------------------------------------------------------
+    k4 = solve(*state_4)
 
     next_state = tuple(
-        field
-        + (
-            p.dt
-            / 6.0
-        )
-        * (
-            derivative_1
-            + 2.0
-            * derivative_2
-            + 2.0
-            * derivative_3
-            + derivative_4
-        )
-
-        for (
-            field,
-            derivative_1,
-            derivative_2,
-            derivative_3,
-            derivative_4,
-        )
-
-        in zip(
-            state_0,
-            k1,
-            k2,
-            k3,
-            k4,
-        )
+        y0 + (dt / 6.0) * (a + 2.0*b + 2.0*c + d)
+        for y0, a, b, c, d in zip(state_0, k1, k2, k3, k4)
     )
-
-
-    # -----------------------------------------------------------------
-    # Reimpose exact impermeability after the final RK4 combination.
-    # -----------------------------------------------------------------
-
-    next_state = (
-        _enforce_state_impermeability(
-            next_state
-        )
+    u_next, v_next, xi_next, gamma_next = (
+        _enforce_state_impermeability(next_state)
     )
-
-    (
-        u_next,
-        v_next,
-        xi_next,
-        gamma_next,
-    ) = next_state
-
-
-    # -----------------------------------------------------------------
-    # Completed-step admissibility.
-    # -----------------------------------------------------------------
-
-    D_next = (
-        p.D_ref
-        + xi_next
-    )
-
-    for name, field in (
-        (
-            "u",
-            u_next,
-        ),
-        (
-            "v",
-            v_next,
-        ),
-        (
-            "xi",
-            xi_next,
-        ),
-        (
-            "gamma",
-            gamma_next,
-        ),
-        (
-            "D",
-            D_next,
-        ),
-    ):
-
-        if not np.all(
-            np.isfinite(
-                field
-            )
-        ):
+    D_next = p.D_ref + xi_next
+    for name, field in (("u", u_next), ("v", v_next), ("xi", xi_next),
+                        ("gamma", gamma_next), ("D", D_next)):
+        if not np.all(np.isfinite(field)):
             raise FloatingPointError(
-                "Non-finite values detected after RK4 step "
-                f"{ts + 1} in {name}."
+                f"Non-finite values after RK4 step {label} in {name}."
             )
-
-    if np.any(
-        D_next <= 0.0
-    ):
+    if np.any(D_next <= 0.0):
         raise FloatingPointError(
-            "Non-positive total thickness detected after RK4 step "
-            f"{ts + 1}."
+            f"Non-positive total thickness after RK4 step {label}."
         )
-
-    if np.any(
-        gamma_next < 0.0
-    ):
-        raise FloatingPointError(
-            "Negative gamma detected after RK4 step "
-            f"{ts + 1}."
-        )
-
-
-    # -----------------------------------------------------------------
-    # Exact completed-step wall checks.
-    # -----------------------------------------------------------------
-
-    if not np.array_equal(
-        u_next[
-            0,
-            :,
-        ],
-        np.zeros(
-            p.ny,
-            dtype=float,
-        ),
-    ):
-        raise FloatingPointError(
-            "West-wall u is not exactly zero after RK4."
-        )
-
-    if not np.array_equal(
-        u_next[
-            -1,
-            :,
-        ],
-        np.zeros(
-            p.ny,
-            dtype=float,
-        ),
-    ):
-        raise FloatingPointError(
-            "East-wall u is not exactly zero after RK4."
-        )
-
-    if not np.array_equal(
-        v_next[
-            :,
-            0,
-        ],
-        np.zeros(
-            p.nx,
-            dtype=float,
-        ),
-    ):
-        raise FloatingPointError(
-            "South-wall v is not exactly zero after RK4."
-        )
-
-    if not np.array_equal(
-        v_next[
-            :,
-            -1,
-        ],
-        np.zeros(
-            p.nx,
-            dtype=float,
-        ),
-    ):
-        raise FloatingPointError(
-            "North-wall v is not exactly zero after RK4."
-        )
-
-
-    # -----------------------------------------------------------------
-    # Store completed state.
-    # -----------------------------------------------------------------
-
-    p.u[
-        :,
-        :,
-        ts + 1,
-    ] = u_next
-
-    p.v[
-        :,
-        :,
-        ts + 1,
-    ] = v_next
-
-    p.xi[
-        :,
-        :,
-        ts + 1,
-    ] = xi_next
-
-    p.gamma[
-        :,
-        :,
-        ts + 1,
-    ] = gamma_next
-
-
+    if np.any(gamma_next < 0.0):
+        raise FloatingPointError(f"Negative gamma after RK4 step {label}.")
+    if not (np.all(u_next[0, :] == 0.0) and
+            np.all(u_next[-1, :] == 0.0)):
+        raise FloatingPointError("Wall-normal u is not zero after RK4.")
+    if not (np.all(v_next[:, 0] == 0.0) and
+            np.all(v_next[:, -1] == 0.0)):
+        raise FloatingPointError("Wall-normal v is not zero after RK4.")
+    return u_next, v_next, xi_next, gamma_next

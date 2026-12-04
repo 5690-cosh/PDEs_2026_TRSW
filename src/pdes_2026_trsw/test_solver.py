@@ -290,220 +290,92 @@ def test_rhs_stage_boundaries_mass_and_no_gamma_projection(
 
 
 # =====================================================================
-# Short RK4 step
+# Rolling-state RK4 and frozen time/storage contracts
 # =====================================================================
 
 
-def test_short_rk_step_exact_walls(
-    monkeypatch,
-):
-    """
-    Verify exact impermeability after one complete RK4 step.
+def test_rk4_explicit_state_exact_walls_and_no_history_mutation(monkeypatch):
+    """RK4 advances an explicit state and does not own retained history."""
+    nx, ny = 8, 7
+    monkeypatch.setattr(p, "nx", nx)
+    monkeypatch.setattr(p, "ny", ny)
 
-    A resting constant state is used so that the test isolates the RK4
-    boundary contract.
-    """
+    u = np.zeros((nx + 1, ny), dtype=float)
+    v = np.zeros((nx, ny + 1), dtype=float)
+    xi = np.zeros((nx, ny), dtype=float)
+    gamma = np.full((nx, ny), p.C_gamma, dtype=float)
+    inputs_before = tuple(a.copy() for a in (u, v, xi, gamma))
 
-    nx = 8
-    ny = 7
-    nt = 2
+    # Sentinel histories: rk4 must neither read from nor write to them.
+    monkeypatch.setattr(p, "u", np.full((nx + 1, ny, 3), 11.0))
+    monkeypatch.setattr(p, "v", np.full((nx, ny + 1, 3), 12.0))
+    monkeypatch.setattr(p, "xi", np.full((nx, ny, 3), 13.0))
+    monkeypatch.setattr(p, "gamma", np.full((nx, ny, 3), 14.0))
+    histories_before = tuple(a.copy() for a in (p.u, p.v, p.xi, p.gamma))
 
+    out = rk4(u, v, xi, gamma, dt=p.dt, step=0)
+    u_next, v_next, xi_next, gamma_next = out
 
-    # -----------------------------------------------------------------
-    # Temporary model dimensions.
-    # -----------------------------------------------------------------
+    assert [a.shape for a in out] == [u.shape, v.shape, xi.shape, gamma.shape]
+    for actual, before in zip((u, v, xi, gamma), inputs_before):
+        assert np.array_equal(actual, before)
+    for actual, before in zip((p.u, p.v, p.xi, p.gamma), histories_before):
+        assert np.array_equal(actual, before)
 
-    monkeypatch.setattr(
-        p,
-        "nx",
-        nx,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "ny",
-        ny,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "nt",
-        nt,
-    )
-
-
-    # -----------------------------------------------------------------
-    # Temporary prognostic histories.
-    # -----------------------------------------------------------------
-
-    u_history = np.zeros(
-        (
-            nx + 1,
-            ny,
-            nt,
-        ),
-        dtype=float,
-    )
-
-    v_history = np.zeros(
-        (
-            nx,
-            ny + 1,
-            nt,
-        ),
-        dtype=float,
-    )
-
-    xi_history = np.zeros(
-        (
-            nx,
-            ny,
-            nt,
-        ),
-        dtype=float,
-    )
-
-    gamma_history = np.full(
-        (
-            nx,
-            ny,
-            nt,
-        ),
-        p.C_gamma,
-        dtype=float,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "u",
-        u_history,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "v",
-        v_history,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "xi",
-        xi_history,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "gamma",
-        gamma_history,
-    )
+    assert np.array_equal(u_next[0, :], np.zeros(ny))
+    assert np.array_equal(u_next[-1, :], np.zeros(ny))
+    assert np.array_equal(v_next[:, 0], np.zeros(nx))
+    assert np.array_equal(v_next[:, -1], np.zeros(nx))
+    assert np.all(np.isfinite(u_next))
+    assert np.all(np.isfinite(v_next))
+    assert np.all(np.isfinite(xi_next))
+    assert np.all(np.isfinite(gamma_next))
+    assert np.all(p.D_ref + xi_next > 0.0)
+    assert np.all(gamma_next >= 0.0)
 
 
-    # -----------------------------------------------------------------
-    # Advance one RK4 step.
-    # -----------------------------------------------------------------
-
-    rk4(
-        0
-    )
-
-
-    # -----------------------------------------------------------------
-    # Exact west/east impermeability.
-    # -----------------------------------------------------------------
-
-    assert np.array_equal(
-        p.u[
-            0,
-            :,
-            1,
-        ],
-        np.zeros(
-            ny,
-            dtype=float,
-        ),
-    )
-
-    assert np.array_equal(
-        p.u[
-            -1,
-            :,
-            1,
-        ],
-        np.zeros(
-            ny,
-            dtype=float,
-        ),
-    )
+def test_rk4_uniform_rest_state_is_stationary(monkeypatch):
+    """Uniform warm fluid at rest remains unchanged for one RK4 step."""
+    nx, ny = 8, 7
+    monkeypatch.setattr(p, "nx", nx)
+    monkeypatch.setattr(p, "ny", ny)
+    u = np.zeros((nx + 1, ny), dtype=float)
+    v = np.zeros((nx, ny + 1), dtype=float)
+    xi = np.zeros((nx, ny), dtype=float)
+    gamma = np.full((nx, ny), p.C_gamma, dtype=float)
+    out = rk4(u, v, xi, gamma, dt=p.dt, step=0)
+    for actual, expected in zip(out, (u, v, xi, gamma)):
+        assert np.array_equal(actual, expected)
 
 
-    # -----------------------------------------------------------------
-    # Exact south/north impermeability.
-    # -----------------------------------------------------------------
-
-    assert np.array_equal(
-        p.v[
-            :,
-            0,
-            1,
-        ],
-        np.zeros(
-            nx,
-            dtype=float,
-        ),
-    )
-
-    assert np.array_equal(
-        p.v[
-            :,
-            -1,
-            1,
-        ],
-        np.zeros(
-            nx,
-            dtype=float,
-        ),
-    )
+def test_frozen_time_storage_contract():
+    """Frozen baseline is 4000 advances and 401 retained states."""
+    assert np.isclose(p.dt, 0.0025, rtol=0.0, atol=0.0)
+    assert np.isclose(p.t_end, 10.0, rtol=0.0, atol=0.0)
+    assert p.n_steps == 4000
+    assert p.save_every == 10
+    assert p.n_saved_records == 401
+    assert p.nt == p.n_saved_records
+    assert np.isclose(p.dt_save, 0.025, rtol=0.0, atol=0.0)
+    expected_steps = np.arange(0, 4001, 10, dtype=int)
+    assert np.array_equal(p.saved_step_indices, expected_steps)
+    assert np.array_equal(p.t, p.dt * expected_steps.astype(float))
+    assert p.saved_step_indices[-1] == p.n_steps
+    assert p.t[-1] == p.t_end
+    assert p.u.shape == (p.nx + 1, p.ny, 401)
+    assert p.v.shape == (p.nx, p.ny + 1, 401)
+    assert p.xi.shape == (p.nx, p.ny, 401)
+    assert p.gamma.shape == (p.nx, p.ny, 401)
 
 
-    # -----------------------------------------------------------------
-    # Completed state must remain finite and admissible.
-    # -----------------------------------------------------------------
-
-    D = (
-        p.D_ref
-        + p.xi[
-            :,
-            :,
-            1,
-        ]
-    )
-
-    assert np.all(
-        np.isfinite(
-            D
-        )
-    )
-
-    assert np.all(
-        D > 0.0
-    )
-
-    assert np.all(
-        np.isfinite(
-            p.gamma[
-                :,
-                :,
-                1,
-            ]
-        )
-    )
-
-    assert np.all(
-        p.gamma[
-            :,
-            :,
-            1,
-        ]
-        >= 0.0
-    )
+def test_main_rolling_integration_and_retention_contract():
+    """Driver must separate every RK4 advance from retained-state cadence."""
+    from pathlib import Path
+    source = Path(__file__).with_name("main.py").read_text()
+    assert "for step in range(p.n_steps):" in source
+    assert "*current_state, dt=p.dt, step=step" in source
+    assert "completed_step % p.save_every == 0" in source
+    assert "saved_record += 1" in source
+    assert "for ts in range(" not in source
+    assert "rk4(\n            ts" not in source
 

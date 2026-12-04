@@ -609,6 +609,43 @@ def test_staggered_netcdf_roundtrip(
 
 
         # =============================================================
+        # Frozen signed circulation time series.
+        # =============================================================
+
+        circulation_positive_saved = np.asarray(
+            dataset.variables["circulation_positive"][:],
+            dtype=float,
+        )
+        circulation_negative_saved = np.asarray(
+            dataset.variables["circulation_negative"][:],
+            dtype=float,
+        )
+        circulation_net_saved = np.asarray(
+            dataset.variables["circulation_net"][:],
+            dtype=float,
+        )
+
+        expected_positive = (
+            np.maximum(relative_vorticity_saved, 0.0).sum(axis=(1, 2))
+            * p.dx * p.dy
+        )
+        expected_negative = (
+            np.minimum(relative_vorticity_saved, 0.0).sum(axis=(1, 2))
+            * p.dx * p.dy
+        )
+        expected_net = expected_positive + expected_negative
+
+        assert np.allclose(circulation_positive_saved, expected_positive)
+        assert np.allclose(circulation_negative_saved, expected_negative)
+        assert np.allclose(circulation_net_saved, expected_net)
+        assert np.all(circulation_positive_saved >= 0.0)
+        assert np.all(circulation_negative_saved <= 0.0)
+        assert np.allclose(
+            circulation_net_saved,
+            circulation_positive_saved + circulation_negative_saved,
+        )
+
+        # =============================================================
         # q = total_vorticity / D
         # =============================================================
 
@@ -753,3 +790,130 @@ def test_staggered_netcdf_roundtrip(
             ).lower()
         )
 
+
+# =====================================================================
+# Hardened output behaviour and frozen experiment metadata
+# =====================================================================
+
+
+def _patch_small_saver_state(monkeypatch):
+    """Install a three-record resting state suitable for saver tests."""
+    nx, ny, nt = 4, 3, 3
+    dx, dy, record_dt = 0.2, 0.3, 0.025
+    monkeypatch.setattr(p, "nx", nx)
+    monkeypatch.setattr(p, "ny", ny)
+    monkeypatch.setattr(p, "nt", nt)
+    monkeypatch.setattr(p, "n_saved_records", nt)
+    monkeypatch.setattr(p, "dx", dx)
+    monkeypatch.setattr(p, "dy", dy)
+    monkeypatch.setattr(p, "x", (np.arange(nx) + 0.5) * dx)
+    monkeypatch.setattr(p, "y", (np.arange(ny) + 0.5) * dy)
+    monkeypatch.setattr(p, "xu", np.arange(nx + 1) * dx)
+    monkeypatch.setattr(p, "yv", np.arange(ny + 1) * dy)
+    monkeypatch.setattr(p, "t", record_dt * np.arange(nt, dtype=float))
+    monkeypatch.setattr(p, "u", np.zeros((nx + 1, ny, nt)))
+    monkeypatch.setattr(p, "v", np.zeros((nx, ny + 1, nt)))
+    monkeypatch.setattr(p, "xi", np.zeros((nx, ny, nt)))
+    monkeypatch.setattr(
+        p, "gamma", np.full((nx, ny, nt), p.C_gamma, dtype=float)
+    )
+    return nx, ny, nt
+
+
+def test_saver_creates_parent_directory_and_refuses_overwrite(monkeypatch, tmp_path):
+    pytest.importorskip("netCDF4")
+    from saver import data_saver
+
+    _patch_small_saver_state(monkeypatch)
+    monkeypatch.setattr(p, "overwrite", False)
+    filename = tmp_path / "S0_B0" / "variant" / "run.nc"
+    assert not filename.parent.exists()
+
+    data_saver(filename)
+    assert filename.is_file()
+    assert filename.parent.is_dir()
+
+    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
+        data_saver(filename)
+
+
+def test_saver_allows_explicit_overwrite(monkeypatch, tmp_path):
+    pytest.importorskip("netCDF4")
+    from saver import data_saver
+
+    _patch_small_saver_state(monkeypatch)
+    filename = tmp_path / "overwrite" / "run.nc"
+    filename.parent.mkdir(parents=True)
+    filename.write_bytes(b"sentinel")
+    monkeypatch.setattr(p, "overwrite", True)
+
+    data_saver(filename)
+    assert filename.stat().st_size > len(b"sentinel")
+
+
+def test_netcdf_contains_complete_frozen_experiment_identity(monkeypatch, tmp_path):
+    pytest.importorskip("netCDF4")
+    from netCDF4 import Dataset
+    from saver import data_saver
+
+    _patch_small_saver_state(monkeypatch)
+    monkeypatch.setattr(p, "overwrite", False)
+    filename = tmp_path / "metadata" / "run.nc"
+    data_saver(filename)
+
+    expected_numeric = {
+        "xi_amplitude": p.xi_amplitude,
+        "xi_sigma": p.xi_sigma,
+        "filament_center_x": p.filament_center_x,
+        "filament_center_y": p.filament_center_y,
+        "filament_orientation": p.filament_orientation,
+        "filament_length": p.filament_length,
+        "filament_width": p.filament_width,
+        "filament_delta_s": p.filament_delta_s,
+        "rho_ref": p.rho_ref,
+        "rho_warm": p.rho_warm,
+        "rho_cold": p.rho_cold,
+        "theta_rho_warm": p.theta_rho_warm,
+        "theta_rho_cold": p.theta_rho_cold,
+        "delta_theta_rho": p.delta_theta_rho,
+        "epsilon": p.epsilon,
+        "Fr": p.Fr,
+        "f0": p.f0,
+        "D_ref": p.D_ref,
+        "dt": p.dt,
+        "t_end": p.t_end,
+        "n_steps": p.n_steps,
+        "save_every": p.save_every,
+        "dt_save": p.dt_save,
+        "tau_tail": p.tau_tail,
+        "boundary_tail_max": p.boundary_tail_max,
+        "C_theta": p.C_theta,
+        "C_gamma": p.C_gamma,
+    }
+
+    with Dataset(filename, "r") as ds:
+        assert ds.getncattr("case_id") == p.case_id
+        assert ds.getncattr("surface_mode") == p.surface_mode
+        assert ds.getncattr("buoyancy_mode") == p.buoyancy_mode
+        assert ds.getncattr("filament_active") == str(bool(p.filament_active))
+        expected_delta = (
+            "not_applicable" if p.filament_delta_n is None
+            else format(float(p.filament_delta_n), ".17g")
+        )
+        assert ds.getncattr("filament_delta_n") == expected_delta
+        for name, expected in expected_numeric.items():
+            assert np.isclose(float(ds.getncattr(name)), float(expected))
+
+
+def test_frozen_saved_time_coordinate_maps_steps_zero_to_4000():
+    """The production coordinate is exactly the frozen save cadence."""
+    assert p.n_steps == 4000
+    assert p.save_every == 10
+    assert p.n_saved_records == 401
+    expected_steps = np.arange(0, 4001, 10, dtype=int)
+    expected_time = expected_steps.astype(float) * p.dt
+    assert np.array_equal(p.saved_step_indices, expected_steps)
+    assert np.array_equal(p.t, expected_time)
+    assert p.t[0] == 0.0
+    assert p.t[-1] == 10.0
+    assert np.allclose(np.diff(p.t), 0.025, rtol=0.0, atol=2e-15)
