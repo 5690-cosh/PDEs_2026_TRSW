@@ -182,6 +182,11 @@ PV_BUDGET_FIELDS = (
     "pv_budget_residual",
 )
 
+PV_TENDENCY_TIME_SERIES_FIELDS = (
+    "pv_source_rms",
+    "material_pv_tendency_rms",
+)
+
 
 TIME_SERIES_FIELDS = (
     "signed_jacobian_rms",
@@ -1719,6 +1724,21 @@ def energy_figure(
 
 
 # =====================================================================
+# PV-source / material-PV-tendency time series
+# =====================================================================
+
+def plot_pv_tendency_time_series(time, fields):
+    """Plot PV-source RMS and material-PV-tendency RMS over the full run."""
+    figure, axis = plt.subplots(figsize=(10, 5.5), constrained_layout=True)
+    axis.plot(time, fields["pv_source_rms"], label="PV source RMS", linewidth=1.8)
+    axis.plot(time, fields["material_pv_tendency_rms"], label="Material PV tendency RMS", linewidth=1.8)
+    axis.set_xlabel("time"); axis.set_ylabel("RMS magnitude")
+    axis.set_title("PV source and material PV tendency")
+    axis.grid(alpha=0.3); axis.legend()
+    return figure
+
+
+# =====================================================================
 # Complete diagnostic time-series figure
 # =====================================================================
 
@@ -1891,6 +1911,38 @@ def plot_time_series(
 # =====================================================================
 
 
+def _resolve_static_time_index(time, time_index=None, requested_time=None):
+    time = np.asarray(time, dtype=float)
+    if time_index is not None and requested_time is not None:
+        raise ValueError("Use only one of --time-index or --time.")
+    if requested_time is not None:
+        return int(np.argmin(np.abs(time - requested_time)))
+    if time_index is None:
+        return time.size - 1
+    index = int(time_index)
+    if index < 0:
+        index += time.size
+    if not 0 <= index < time.size:
+        raise IndexError(f"time index {time_index} outside {time.size} saved records")
+    return index
+
+
+def static_panels(x, y, time, fields, names, time_index=None, requested_time=None):
+    index = _resolve_static_time_index(time, time_index, requested_time)
+    nplots=len(names); ncols=min(3,nplots); nrows=int(np.ceil(nplots/ncols))
+    fig, axes=plt.subplots(nrows,ncols,figsize=(5.4*ncols,4.6*nrows),squeeze=False,constrained_layout=True)
+    axes=axes.ravel(); extent=_scalar_extent(x,y)
+    for ax,name in zip(axes,names):
+        data=np.asarray(fields[name][index],dtype=float)
+        if not np.all(np.isfinite(data)): raise ValueError(f"Non-finite {name} at index {index}")
+        norm,cmap=_field_norm(name,data)
+        im=ax.imshow(data,origin="lower",extent=extent,aspect="equal",cmap=cmap,norm=norm)
+        ax.set_title(f"{name}, t={float(time[index]):.3f}"); ax.set_xlabel("x"); ax.set_ylabel("y")
+        fig.colorbar(im,ax=ax,shrink=0.85)
+    for ax in axes[nplots:]: ax.set_visible(False)
+    return fig
+
+
 def save_animation(
     animation_object,
     output_filename,
@@ -1994,6 +2046,7 @@ def parse_args(
             "speed",
             "forcing",
             "pvbudget",
+            "pvtendency",
             "timeseries",
             "surface",
             "jacobian",
@@ -2012,6 +2065,15 @@ def parse_args(
             "Field used by scalar, surface, "
             "or quiver mode where applicable."
         ),
+    )
+
+    parser.add_argument(
+        "--time-index", type=int, default=None,
+        help="Saved-record index for static spatial plots; -1 selects the final state.",
+    )
+    parser.add_argument(
+        "--time", type=float, default=None,
+        help="Physical time for static spatial plots; nearest saved record is used.",
     )
 
     parser.add_argument(
@@ -2389,6 +2451,11 @@ def main(
     # -----------------------------------------------------------------
     # Dedicated signed Jacobian map.
     # -----------------------------------------------------------------
+
+    elif args.mode == "pvtendency":
+        _, _, time, fields = load_fields(input_path, PV_TENDENCY_TIME_SERIES_FIELDS)
+        figure = plot_pv_tendency_time_series(time, fields)
+        animation_object = None
 
     elif args.mode == "jacobian":
 
