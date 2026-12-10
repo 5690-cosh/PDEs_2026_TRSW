@@ -218,11 +218,27 @@ def _prepare_state(
     # Physical admissibility.
     # -----------------------------------------------------------------
 
-    if np.any(
-        D <= 0.0
-    ):
+    #if np.any(
+    #    D <= 0.0
+    #):
+    #    raise FloatingPointError(
+    #        "Non-positive total thickness detected in RK stage."
+    #    )
+
+    if np.any(D <= 0.0):
+
+        i, j = np.unravel_index(
+            np.argmin(D),
+            D.shape,
+        )
+
         raise FloatingPointError(
-            "Non-positive total thickness detected in RK stage."
+            "\nNon-positive total thickness detected.\n"
+            f"Minimum D: {D[i, j]:.10e}\n"
+            f"Maximum D: {np.max(D):.10e}\n"
+            f"Minimum xi: {np.min(xi_stage):.10e}\n"
+            f"Location: ({i}, {j})\n"
+            f"Number of invalid cells: {np.count_nonzero(D <= 0.0)}"
         )
 
     if np.any(
@@ -1053,6 +1069,29 @@ def rk4(u, v, xi, gamma, dt=None, step=None):
     state_4 = _enforce_state_impermeability(
         _state_plus_tendency(state_0, k3, dt)
     )
+
+
+    D4 = p.D_ref + state_4[2]
+
+    if np.min(D4) <= 0.0:
+        raise FloatingPointError(
+            f"RK4 stage 4 failed at step={step}, "
+            f"time={step * dt:.8f}, "
+            f"D4_min={np.min(D4):.10e}, "
+            f"D4_max={np.max(D4):.10e}"
+        )
+
+    D_current = p.D_ref + xi
+    D_stage4 = p.D_ref + state_4[2]
+
+    print(
+        f"step={step}, "
+        f"D_current_min={D_current.min():.6e}, "
+        f"D_stage4_min={D_stage4.min():.6e}, "
+        f"max_u={np.max(np.abs(u)):.6e}, "
+        f"max_v={np.max(np.abs(v)):.6e}"
+    )
+
     k4 = solve(*state_4)
 
     next_state = tuple(

@@ -38,14 +38,17 @@ import numpy as np
 # =====================================================================
 # Select exactly one of the nine frozen scientific cases.  This is the
 # only scientific selector that should be edited between primary runs.
-case_id = "S1_B0"
+case_id = "S2_B1"
 
 # Numerical rerun controls. These are common to the nine primary cases,
 # but may be changed deliberately for convergence studies.
-nx = 128
-ny = 128
+#nx = 128
+#ny = 128
+nx = 256
+ny =256
 dt = np.float64(0.0025)
-t_end = np.float64(10.0)
+#t_end = np.float64(10.0)
+t_end = np.float64(24.0)
 save_every = 10
 
 # Output protection. main.py/saver.py will enforce this setting.
