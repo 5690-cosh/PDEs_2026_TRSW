@@ -71,6 +71,8 @@ No periodic wrapping is used.
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import time
 
 import numpy as np
 
@@ -237,12 +239,101 @@ def _metadata(
 
 
 # =====================================================================
+# Lightweight output for spatial and temporal refinement studies
+# =====================================================================
+
+def _save_prognostic_only(filename, record_dt, compression=2, progress_every=100):
+    """Save only prognostic histories and complete run metadata.
+
+    The saved C-grid state is sufficient for RHS PV-budget postprocessing.
+    No instantaneous diagnostic arrays or saved-time PV pass are created.
+    """
+    started = time.perf_counter()
+    with Dataset(filename, "w", format="NETCDF4") as dataset:
+        for name, length in (("x", p.nx), ("y", p.ny),
+                             ("x_u", p.nx + 1), ("y_v", p.ny + 1),
+                             ("time", p.nt)):
+            dataset.createDimension(name, length)
+        for name, values in (("x", p.x), ("y", p.y),
+                             ("x_u", p.xu), ("y_v", p.yv), ("time", p.t)):
+            v = dataset.createVariable(name, "f8", (name,))
+            v[:] = np.asarray(values, dtype=float)
+            v.units = "1"
+        definitions = (
+            ("u", ("time", "y", "x_u"), p.u),
+            ("v", ("time", "y_v", "x"), p.v),
+            ("xi", ("time", "y", "x"), p.xi),
+            ("gamma", ("time", "y", "x"), p.gamma),
+        )
+        vars_out = {}
+        for name, dimensions, _ in definitions:
+            vars_out[name] = dataset.createVariable(
+                name, "f8", dimensions, zlib=bool(compression),
+                complevel=compression, shuffle=bool(compression),
+            )
+        dataset.Conventions = "CF-1.10"
+        dataset.title = "Bounded solid-wall thermal rotating shallow water"
+        dataset.model = "two-dimensional single-layer flat-bottom TRSW"
+        dataset.grid = "bounded Arakawa C-grid"
+        dataset.time_integrator = "classical four-stage RK4"
+        dataset.wall_conditions = "n dot u = 0; n cross grad(theta) = 0"
+        dataset.thermal_boundary_treatment = "fixed connected geometric trace"
+        dataset.thickness_definition = "D = D_ref + xi"
+        dataset.theta_definition = "theta = gamma**2"
+        dataset.netcdf_field_order = (
+            "scalar:(time,y,x); u:(time,y,x_u); v:(time,y_v,x)"
+        )
+        dataset.output_mode = "prognostic"
+        dataset.diagnostics_status = "not saved; reconstruct in postprocessing"
+        dataset.saved_time_interval = float(record_dt)
+        dataset.compression_level = int(compression)
+        # Preserve the physical experiment and numerical run contract.
+        metadata_names = (
+            "case_id", "surface_mode", "buoyancy_mode", "filament_active",
+            "filament_delta_n", "xi_amplitude", "xi_sigma",
+            "filament_center_x", "filament_center_y", "filament_orientation",
+            "filament_length", "filament_width", "filament_delta_s",
+            "rho_ref", "rho_warm", "rho_cold", "theta_rho_warm",
+            "theta_rho_cold", "delta_theta_rho", "nx", "ny",
+            "epsilon", "Fr", "f0", "D_ref", "dt", "t_end",
+            "n_steps", "save_every", "dt_save", "n_saved_records",
+            "tau_tail", "boundary_tail_max", "C_theta", "C_gamma",
+            "dx", "dy",
+        )
+        for name in metadata_names:
+            if not hasattr(p, name):
+                continue
+            value = getattr(p, name)
+            if value is None:
+                value = "not_applicable"
+            elif isinstance(value, (bool, np.bool_)):
+                value = str(bool(value))
+            elif isinstance(value, (np.integer,)):
+                value = int(value)
+            elif isinstance(value, (np.floating,)):
+                value = float(value)
+            dataset.setncattr(name, value)
+        # Write one time record at a time to bound temporary memory use.
+        for k in range(p.nt):
+            for name, _, values in definitions:
+                vars_out[name][k, ...] = np.asarray(values[:, :, k], dtype=float).T
+            if progress_every and ((k + 1) % progress_every == 0 or k + 1 == p.nt):
+                print(f"[prognostic save] {k + 1}/{p.nt} records; "
+                      f"elapsed={time.perf_counter()-started:.1f}s", flush=True)
+    print(f"Saved prognostic-only TRSW output to {filename} "
+          f"in {time.perf_counter()-started:.1f}s", flush=True)
+
+
+# =====================================================================
 # Main data writer
 # =====================================================================
 
 
 def data_saver(
     filename=None,
+    mode=None,
+    compression=2,
+    progress_every=100,
 ):
     """
     Save the complete bounded solid-wall TRSW history and diagnostics.
@@ -267,6 +358,15 @@ def data_saver(
 
     The saved-time derivative requires at least three records.
     """
+
+    if mode is None:
+        mode = os.environ.get("TRSW_SAVE_MODE", "full").strip().lower()
+    if mode not in ("full", "prognostic"):
+        raise ValueError("mode must be 'full' or 'prognostic'")
+    if not isinstance(compression, int) or not 0 <= compression <= 9:
+        raise ValueError("compression must be an integer from 0 to 9")
+    if not isinstance(progress_every, int) or progress_every < 0:
+        raise ValueError("progress_every must be a nonnegative integer")
 
     if filename is None:
 
@@ -407,6 +507,12 @@ def data_saver(
                 f"{expected_shape}."
             )
 
+
+    if mode == "prognostic":
+        _save_prognostic_only(filename, record_dt,
+                              compression=compression,
+                              progress_every=progress_every)
+        return
 
     # -----------------------------------------------------------------
     # Create NetCDF file.

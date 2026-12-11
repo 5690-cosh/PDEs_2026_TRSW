@@ -42,14 +42,14 @@ case_id = "S0_B1"
 
 # Numerical rerun controls. These are common to the nine primary cases,
 # but may be changed deliberately for convergence studies.
-#nx = 128
-#ny = 128
-nx = 256
-ny =256
+nx = 128
+ny = 128
+#nx = 256
+#ny =256
 dt = np.float64(0.00125)
 #t_end = np.float64(10.0)
 t_end = np.float64(20.0)
-save_every = 20
+save_every = 10
 
 # Output protection. main.py/saver.py will enforce this setting.
 overwrite = True

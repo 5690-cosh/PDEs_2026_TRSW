@@ -750,7 +750,7 @@ def main():
     # Save prognostic histories and diagnostics.
     # -----------------------------------------------------------------
 
-    data_saver()
+    data_saver(mode = "prognostic")
 
 
     print(
