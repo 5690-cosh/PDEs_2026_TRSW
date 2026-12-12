@@ -1,0 +1,1 @@
+python visualise.py --input experiments/S2_B2/nx128_dt0p0025_save010/trsw_S2_B2.nc --mode timeseries --save S2_B2_diagnostics.png

@@ -1,1048 +1,928 @@
-"""Analytic, manufactured and NetCDF regression tests for the revised diagnostics."""
+
+"""
+Implementation-dependent tests for the revised bounded solid-wall TRSW
+gradient and energy diagnostics.
+
+These tests verify the new diagnostic/output additions without changing
+the frozen mathematical design.
+
+They test
+
+    - generic bounded gradients for D,
+    - fixed-connected-trace bounded gradients for theta,
+    - gradient-magnitude identities,
+    - signed Jacobian consistency,
+    - adjacent-face C-grid velocity centring,
+    - frozen-design kinetic energy,
+    - frozen-design thermal/potential energy,
+    - total-energy decomposition.
+
+The frozen independent pre-implementation benchmark files must remain
+unchanged.
+"""
+
 import numpy as np
-import pytest
-import os
 
 import diagnostics as dg
 import parameters as p
 
-from  saver import (
-    data_saver,
-    SPATIAL_DIAGNOSTICS,
-    SCALAR_DIAGNOSTICS,
+from solid_wall_operators import (
+    scalar_gradient,
+    scalar_gradient_with_trace,
+    u_to_center,
+    v_to_center,
 )
 
 
-def periodic_grid(n):
-    L = 2 * np.pi
-    h = L / n
+# =====================================================================
+# Gradient diagnostics
+# =====================================================================
 
-    x = h * np.arange(n)
-    y = h * np.arange(n)
 
-    return (
-        x,
-        y,
-        h,
+def test_gradient_fields_match_frozen_operators():
+    """
+    Verify that the saved diagnostic gradients use the authoritative
+    bounded operators.
+
+    D must use
+
+        scalar_gradient()
+
+    while theta must use
+
+        scalar_gradient_with_trace(..., C_theta).
+
+    The test also verifies
+
+        |grad D| =
+            sqrt(D_x**2 + D_y**2)
+
+    and
+
+        |grad theta| =
+            sqrt(theta_x**2 + theta_y**2).
+    """
+
+    nx = 8
+    ny = 7
+
+    dx = 0.2
+    dy = 0.3
+
+
+    # -----------------------------------------------------------------
+    # Scalar-centre coordinates.
+    # -----------------------------------------------------------------
+
+    x = (
+        (
+            np.arange(
+                nx,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dx
+    )
+
+    y = (
+        (
+            np.arange(
+                ny,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dy
+    )
+
+    X, Y = (
         np.meshgrid(
             x,
             y,
             indexing="ij",
-        ),
-    )
-
-
-def l2(a):
-    return float(
-        np.sqrt(
-            np.mean(
-                np.asarray(a)**2
-            )
         )
     )
-def test_centered_gradient_convergence():
-    errors = []
-
-    for n in (
-        32,
-        64,
-        128,
-    ):
-        x, y, h, (X, Y) = (
-            periodic_grid(n)
-        )
-
-        phi = (
-            np.sin(2 * X)
-            * np.cos(3 * Y)
-        )
-
-        ex = (
-            2
-            * np.cos(2 * X)
-            * np.cos(3 * Y)
-        )
-
-        ey = (
-            -3
-            * np.sin(2 * X)
-            * np.sin(3 * Y)
-        )
-
-        px, py = (
-            dg.scalar_gradient(
-                phi,
-                h,
-                h,
-            )
-        )
-
-        errors.append(
-            np.hypot(
-                l2(px - ex),
-                l2(py - ey),
-            )
-        )
-
-    assert (
-        errors[0]
-        / errors[1]
-        > 3.5
-    )
-
-    assert (
-        errors[1]
-        / errors[2]
-        > 3.5
-    )
-def test_signed_jacobian_sign_antisymmetry_and_convergence():
-    errors = []
-
-    A = 0.2
-    B = 0.3
-
-    for n in (
-        32,
-        64,
-        128,
-    ):
-        x, y, h, (X, Y) = (
-            periodic_grid(n)
-        )
-
-        D = (
-            1
-            + A
-            * np.sin(2 * X)
-        )
-
-        th = (
-            0.5
-            + B
-            * np.sin(3 * Y)
-        )
-
-        exact = (
-            A
-            * B
-            * 2
-            * 3
-            * np.cos(2 * X)
-            * np.cos(3 * Y)
-        )
-
-        J = dg.signed_jacobian(
-            D,
-            th,
-            h,
-            h,
-        )
-
-        errors.append(
-            l2(
-                J
-                - exact
-            )
-        )
 
 
-        assert np.allclose(
-            dg.signed_jacobian(
-                th,
-                D,
-                h,
-                h,
-            ),
-            -J,
-            atol=2e-14,
-        )
-
-        assert (
-            abs(
-                J.mean()
-            )
-            < 2e-14
-        )
-
-        assert (
-            J[0, 0]
-            > 0
-        )
-
-    assert (
-        errors[0]
-        / errors[1]
-        > 3.5
-    )
-
-    assert (
-        errors[1]
-        / errors[2]
-        > 3.5
-    )
-
-
-def test_misalignment_angle_cases_mask_and_range():
-    x, y, h, (X, Y) = (
-        periodic_grid(64)
-    )
+    # -----------------------------------------------------------------
+    # Manufactured positive thickness field.
+    # -----------------------------------------------------------------
 
     D = (
-        2
-        + np.sin(X)
-    )
-
-    aligned = (
-        dg.misalignment_angle(
-            D,
-            4
-            + 2
-            * np.sin(X),
-            h,
-            h,
-        )
-    )
-
-    anti = (
-        dg.misalignment_angle(
-            D,
-            4
-            - 2
-            * np.sin(X),
-            h,
-            h,
-        )
-    )
-
-    orth = (
-        dg.misalignment_angle(
-            D,
-            4
-            + np.sin(Y),
-            h,
-            h,
-        )
-    )
-
-    valid = np.isfinite(
-        aligned
-    )
-
-    assert (
-        np.nanmax(
-            np.abs(
-                aligned[valid]
-            )
-        )
-        < 3e-8
-    )
-
-    assert (
-        np.nanmax(
-            np.abs(
-                anti[
-                    np.isfinite(
-                        anti
-                    )
-                ]
-                - np.pi
-            )
-        )
-        < 3e-8
-    )
-
-    assert (
-        np.nanmax(
-            np.abs(
-                orth[
-                    np.isfinite(
-                        orth
-                    )
-                ]
-                - np.pi / 2
-            )
-        )
-        < 3e-8
+        1.0
+        + 0.02
+        * X**2
+        + 0.03
+        * Y
     )
 
 
-    undefined = (
-        dg.misalignment_angle(
-            D,
-            np.ones_like(D),
-            h,
-            h,
-        )
+    # -----------------------------------------------------------------
+    # Manufactured thermal field.
+    #
+    # The perturbation vanishes on the geometric boundary, so the
+    # connected trace remains C_theta.
+    # -----------------------------------------------------------------
+
+    Lx = (
+        nx
+        * dx
     )
 
-    assert np.isnan(
-        undefined
-    ).all()
-
-    general = (
-        dg.misalignment_angle(
-            2
-            + np.sin(X)
-            + 0.2
-            * np.cos(Y),
-
-            3
-            + 0.3
-            * np.cos(
-                X - Y
-            ),
-
-            h,
-            h,
-        )
-    )
-
-    f = general[
-        np.isfinite(
-            general
-        )
-    ]
-
-    assert f.size
-
-    assert np.all(
-        (f >= 0)
-        & (f <= np.pi)
-    )
-
-def test_periodic_streamfunction_vorticity_and_convergence():
-    errors = []
-
-    kx = 2
-    ky = 3
-
-    for n in (
-        32,
-        64,
-        128,
-    ):
-        x, y, h, (X, Y) = (
-            periodic_grid(n)
-        )
-
-        xu = (
-            x
-            + h / 2
-        )
-
-        yv = (
-            y
-            + h / 2
-        )
-
-        Xu, Yu = np.meshgrid(
-            xu,
-            y,
-            indexing="ij",
-        )
-
-        Xv, Yv = np.meshgrid(
-            x,
-            yv,
-            indexing="ij",
-        )
-
-        u = (
-            -ky
-            * np.sin(
-                kx * Xu
-            )
-            * np.cos(
-                ky * Yu
-            )
-        )
-
-        v = (
-            kx
-            * np.cos(
-                kx * Xv
-            )
-            * np.sin(
-                ky * Yv
-            )
-        )
-
-        exact = (
-            -(
-                kx * kx
-                + ky * ky
-            )
-            * np.sin(
-                kx * X
-            )
-            * np.sin(
-                ky * Y
-            )
-        )
-
-
-        z = (
-            dg.relative_vorticity(
-                u,
-                v,
-                h,
-                h,
-            )
-        )
-
-        errors.append(
-            l2(
-                z
-                - exact
-            )
-        )
-
-    assert (
-        errors[0]
-        / errors[1]
-        > 3.4
-    )
-
-    assert (
-        errors[1]
-        / errors[2]
-        > 3.4
-    )
-
-def test_epsilon_weighted_total_vorticity_and_pv_regression():
-    z = np.array(
-        [
-            [
-                1.0,
-                -2.0,
-            ],
-            [
-                3.0,
-                4.0,
-            ],
-        ]
-    )
-
-    total = (
-        dg.total_vorticity(
-            z,
-            f0=1.2,
-            epsilon=0.07,
-        )
-    )
-
-    assert np.array_equal(
-        total,
-        1.2
-        + 0.07
-        * z,
-    )
-
-    assert not np.allclose(
-        total,
-        1.2
-        + z,
-    )
-
-    D = np.array(
-        [
-            [
-                1.0,
-                2.0,
-            ],
-            [
-                0.5,
-                1.5,
-            ],
-        ]
-    )
-
-
-    assert np.allclose(
-        dg.potential_vorticity(
-            total,
-            D,
-        ),
-        total / D,
-    )
-
-    with pytest.raises(
-        ValueError
-    ):
-        dg.potential_vorticity(
-            total,
-            np.array(
-                [
-                    [
-                        1.0,
-                        0.0,
-                    ],
-                    [
-                        1.0,
-                        1.0,
-                    ],
-                ]
-            ),
-        )
-
-
-def test_pv_source_zero_sign_and_formula():
-    x, y, h, (X, Y) = (
-        periodic_grid(64)
-    )
-
-    D = (
-        2
-        + 0.2
-        * np.sin(X)
-    )
-
-    aligned = (
-        3
-        + 0.4
-        * np.sin(X)
-    )
-
-    assert (
-        np.max(
-            np.abs(
-                dg.pv_source(
-                    dg.signed_jacobian(
-                        D,
-                        aligned,
-                        h,
-                        h,
-                    ),
-                    D,
-                )
-            )
-        )
-        < 2e-14
+    Ly = (
+        ny
+        * dy
     )
 
     theta = (
-        3
-        + 0.3
+        p.C_theta
+        + 0.1
         * np.sin(
-            2 * Y
+            np.pi
+            * X
+            / Lx
+        )
+        * np.sin(
+            np.pi
+            * Y
+            / Ly
         )
     )
 
-    J = dg.signed_jacobian(
-        D,
-        theta,
-        h,
-        h,
+
+    # -----------------------------------------------------------------
+    # Revised diagnostic API.
+    # -----------------------------------------------------------------
+
+    gradients = (
+        dg.gradient_fields(
+            D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
+        )
     )
 
-    source = dg.pv_source(
-        J,
-        D,
+
+    # -----------------------------------------------------------------
+    # Authoritative generic bounded D gradient.
+    # -----------------------------------------------------------------
+
+    D_x_expected, D_y_expected = (
+        scalar_gradient(
+            D,
+            dx,
+            dy,
+        )
     )
 
-    exact = (
+
+    # -----------------------------------------------------------------
+    # Authoritative fixed-trace theta gradient.
+    # -----------------------------------------------------------------
+
+    theta_x_expected, theta_y_expected = (
+        scalar_gradient_with_trace(
+            theta,
+            dx,
+            dy,
+            p.C_theta,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Component identities.
+    # -----------------------------------------------------------------
+
+    assert np.allclose(
+        gradients[
+            "D_x"
+        ],
+        D_x_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "D_y"
+        ],
+        D_y_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "theta_x"
+        ],
+        theta_x_expected,
+    )
+
+    assert np.allclose(
+        gradients[
+            "theta_y"
+        ],
+        theta_y_expected,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Magnitude identities.
+    # -----------------------------------------------------------------
+
+    assert np.allclose(
+        gradients[
+            "grad_D_magnitude"
+        ],
+        np.hypot(
+            D_x_expected,
+            D_y_expected,
+        ),
+    )
+
+    assert np.allclose(
+        gradients[
+            "grad_theta_magnitude"
+        ],
+        np.hypot(
+            theta_x_expected,
+            theta_y_expected,
+        ),
+    )
+
+
+# =====================================================================
+# Signed Jacobian consistency
+# =====================================================================
+
+
+def test_signed_jacobian_uses_saved_gradient_contract():
+    """
+    Verify
+
+        J(D, theta)
+            =
+            D_x * theta_y
+            - D_y * theta_x
+
+    using the same bounded gradient contract as the newly saved
+    gradient fields.
+    """
+
+    nx = 9
+    ny = 8
+
+    dx = 0.15
+    dy = 0.2
+
+
+    # -----------------------------------------------------------------
+    # Scalar-centre coordinates.
+    # -----------------------------------------------------------------
+
+    x = (
         (
-            0.2
-            * np.cos(X)
+            np.arange(
+                nx,
+                dtype=float,
+            )
+            + 0.5
         )
-        * (
-            0.6
-            * np.cos(
-                2 * Y
+        * dx
+    )
+
+    y = (
+        (
+            np.arange(
+                ny,
+                dtype=float,
+            )
+            + 0.5
+        )
+        * dy
+    )
+
+    X, Y = (
+        np.meshgrid(
+            x,
+            y,
+            indexing="ij",
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Manufactured fields.
+    # -----------------------------------------------------------------
+
+    D = (
+        1.0
+        + 0.03
+        * np.sin(
+            np.pi
+            * X
+            / (
+                nx
+                * dx
             )
         )
-        / (
-            2
-            * D
+        + 0.02
+        * Y
+    )
+
+    theta = (
+        p.C_theta
+        + 0.05
+        * np.sin(
+            np.pi
+            * X
+            / (
+                nx
+                * dx
+            )
+        )
+        * np.sin(
+            np.pi
+            * Y
+            / (
+                ny
+                * dy
+            )
         )
     )
 
-    assert (
-        l2(
-            source
-            - exact
-        )
-        < 2e-3
-    )
 
-    swapped = (
-        dg.pv_source(
-            dg.signed_jacobian(
-                theta,
-                D,
-                h,
-                h,
-            ),
+    # -----------------------------------------------------------------
+    # Gradient bundle.
+    # -----------------------------------------------------------------
+
+    gradients = (
+        dg.gradient_fields(
             D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected Jacobian.
+    # -----------------------------------------------------------------
+
+    expected = (
+        gradients[
+            "D_x"
+        ]
+        * gradients[
+            "theta_y"
+        ]
+        - gradients[
+            "D_y"
+        ]
+        * gradients[
+            "theta_x"
+        ]
+    )
+
+
+    # -----------------------------------------------------------------
+    # Public Jacobian diagnostic.
+    # -----------------------------------------------------------------
+
+    numerical = (
+        dg.signed_jacobian(
+            D,
+            theta,
+            dx=dx,
+            dy=dy,
+            theta_trace=p.C_theta,
         )
     )
 
     assert np.allclose(
-        swapped,
-        -source,
-    )
-
-def travelling_error(n):
-    x, y, h, (X, Y) = (
-        periodic_grid(n)
-    )
-
-    U = 0.7
-    dt = 0.2 * h / U
-
-    times = (
-        dt
-        * np.arange(5)
-    )
-
-    q = np.array(
-        [
-            2
-            + 0.2
-            * np.sin(
-                2
-                * (
-                    X
-                    - U * t
-                )
-            )
-            for t
-            in times
-        ]
-    )
-
-    qt = (
-        dg.temporal_derivative(
-            q,
-            dt,
-        )
-    )
-
-    u = np.full_like(
-        X,
-        U,
-    )
-
-    v = np.zeros_like(
-        X
-    )
-
-    errs = [
-        l2(
-            dg.material_pv_tendency(
-                qt[k],
-                q[k],
-                u,
-                v,
-                h,
-                h,
-            )
-        )
-        for k
-        in range(5)
-    ]
-
-    return max(
-        errs
-    )
-def test_material_derivative_travelling_wave_and_endpoint_convergence():
-    e = [
-        travelling_error(n)
-        for n
-        in (
-            32,
-            64,
-            128,
-        )
-    ]
-
-    assert (
-        e[0]
-        / e[1]
-        > 3.2
-    )
-
-    assert (
-        e[1]
-        / e[2]
-        > 3.2
-    )
-
-def test_manufactured_material_source():
-    x, y, h, (X, Y) = (
-        periodic_grid(40)
-    )
-
-    dt = 0.01
-
-    S = (
-        np.sin(X)
-        * np.cos(
-            2 * Y
-        )
-    )
-
-    times = (
-        dt
-        * np.arange(4)
-    )
-
-    q = np.array(
-        [
-            1
-            + t * S
-            for t
-            in times
-        ]
-    )
-
-    qt = (
-        dg.temporal_derivative(
-            q,
-            dt,
-        )
-    )
-
-    zero = np.zeros_like(
-        X
-    )
-
-    for k in range(4):
-        tendency = (
-            dg.material_pv_tendency(
-                qt[k],
-                q[k],
-                zero,
-                zero,
-                h,
-                h,
-            )
-        )
-
-        assert np.allclose(
-            tendency,
-            S,
-            atol=2e-13,
-        )
-
-def test_netcdf_schema_formula_roundtrip_and_endpoint_formulas(
-    tmp_path,
-    monkeypatch,
-):
-    from netCDF4 import Dataset
-
-    nx = 6
-    ny = 5
-    nt = 3
-
-    Lx = 2 * np.pi
-    Ly = 2 * np.pi
-
-    dx = Lx / nx
-    dy = Ly / ny
-
-    dt = 0.1
-
-    x = (
-        dx
-        * np.arange(nx)
-    )
-
-    y = (
-        dy
-        * np.arange(ny)
-    )
-
-    X, Y = np.meshgrid(
-        x,
-        y,
-        indexing="ij",
-    )
-
-    monkeypatch.setattr(
-        p,
-        "nx",
-        nx,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "ny",
-        ny,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "nt",
-        nt,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "dx",
-        dx,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "dy",
-        dy,
+        numerical,
+        expected,
     )
 
 
-    monkeypatch.setattr(
-        p,
-        "x",
-        x,
-    )
+# =====================================================================
+# Fixed connected thermal trace
+# =====================================================================
 
-    monkeypatch.setattr(
-        p,
-        "y",
-        y,
-    )
 
-    monkeypatch.setattr(
-        p,
-        "xu",
-        x + dx / 2,
-    )
+def test_theta_gradient_uses_connected_trace():
+    """
+    Verify that changing the supplied geometric thermal trace changes
+    the boundary-adjacent theta derivative.
 
-    monkeypatch.setattr(
-        p,
-        "yv",
-        y + dy / 2,
-    )
+    This protects the distinction between
 
-    monkeypatch.setattr(
-        p,
-        "t",
-        dt
-        * np.arange(nt),
-    )
+        generic bounded D derivatives
 
-    monkeypatch.setattr(
-        p,
-        "dt",
-        dt,
-    )
+    and
 
-    u = np.zeros(
+        fixed-trace theta derivatives.
+
+    The test does not project or overwrite cell-centred theta.
+    """
+
+    nx = 8
+    ny = 7
+
+    dx = 0.2
+    dy = 0.25
+
+
+    # -----------------------------------------------------------------
+    # Nonuniform scalar-centred theta field.
+    # -----------------------------------------------------------------
+
+    theta = np.full(
         (
             nx,
             ny,
-            nt,
-        )
+        ),
+        p.C_theta,
+        dtype=float,
     )
 
-    v = np.zeros_like(
-        u
-    )
+    theta[
+        0,
+        :
+    ] += 0.02
 
-    xi = np.empty_like(
-        u
-    )
+    theta[
+        -1,
+        :
+    ] -= 0.01
 
-    gamma = np.empty_like(
-        u
-    )
 
-    for k in range(nt):
-        xi[:, :, k] = (
-            0.05
-            * (1 + k)
-            * np.sin(X)
-            * np.cos(Y)
-        )
+    # -----------------------------------------------------------------
+    # Gradient using the authoritative trace.
+    # -----------------------------------------------------------------
 
-        gamma[:, :, k] = (
-            1.1
-            + 0.01 * k
-        )
-
-    monkeypatch.setattr(
-        p,
-        "u",
-        u,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "v",
-        v,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "xi",
-        xi,
-    )
-
-    monkeypatch.setattr(
-        p,
-        "gamma",
-        gamma,
-    )
-
-    out = (
-        tmp_path
-        / "roundtrip.nc"
-    )
-
-    data_saver(
-        out
-    )
-
-    with Dataset(
-        out
-    ) as nc:
-
-        for name in (
-            SPATIAL_DIAGNOSTICS
-        ):
-            assert (
-                nc.variables[
-                    name
-                ].dimensions
-                == (
-                    "time",
-                    "y",
-                    "x",
-                )
-            )
-
-        for name in (
-            SCALAR_DIAGNOSTICS
-        ):
-            assert (
-                nc.variables[
-                    name
-                ].dimensions
-                == (
-                    "time",
-                )
-            )
-
-        gamma_nc = np.asarray(
-            nc["gamma"][:]
-        )
-
-        theta = np.asarray(
-            nc["theta"][:]
-        )
-
-        D = np.asarray(
-            nc["D"][:]
-        )
-
-        z = np.asarray(
-            nc[
-                "relative_vorticity"
-            ][:]
-        )
-
-        total = np.asarray(
-            nc[
-                "total_vorticity"
-            ][:]
-        )
-
-        q = np.asarray(
-            nc[
-                "potential_vorticity"
-            ][:]
-        )
-
-        J = np.asarray(
-            nc[
-                "signed_jacobian"
-            ][:]
-        )
-
-        source = np.asarray(
-            nc[
-                "pv_source"
-            ][:]
-        )
-
-        assert np.allclose(
+    theta_x_reference, theta_y_reference = (
+        dg.thermal_scalar_gradient(
             theta,
-            gamma_nc**2,
+            trace=p.C_theta,
+            dx=dx,
+            dy=dy,
         )
+    )
 
 
-        assert np.allclose(
-            np.asarray(
-                nc[
-                    "theta_rho"
-                ][:]
+    # -----------------------------------------------------------------
+    # Gradient using a deliberately different trace.
+    # -----------------------------------------------------------------
+
+    alternative_trace = (
+        p.C_theta
+        + 0.1
+    )
+
+    theta_x_alternative, theta_y_alternative = (
+        dg.thermal_scalar_gradient(
+            theta,
+            trace=alternative_trace,
+            dx=dx,
+            dy=dy,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Boundary-adjacent derivatives must respond to the geometric
+    # trace.
+    # -----------------------------------------------------------------
+
+    assert not np.allclose(
+        theta_x_reference[
+            0,
+            :
+        ],
+        theta_x_alternative[
+            0,
+            :
+        ],
+    )
+
+    assert not np.allclose(
+        theta_x_reference[
+            -1,
+            :
+        ],
+        theta_x_alternative[
+            -1,
+            :
+        ],
+    )
+
+    assert not np.allclose(
+        theta_y_reference[
+            :,
+            0
+        ],
+        theta_y_alternative[
+            :,
+            0
+        ],
+    )
+
+    assert not np.allclose(
+        theta_y_reference[
+            :,
+            -1
+        ],
+        theta_y_alternative[
+            :,
+            -1
+        ],
+    )
+
+
+# =====================================================================
+# Energy decomposition
+# =====================================================================
+
+
+def test_energy_decomposition_and_adjacent_face_centring():
+    """
+    Verify the frozen-design energy diagnostic.
+
+    The authoritative definition is
+
+        E =
+            1/2 integral [
+                epsilon * D * (u_c**2 + v_c**2)
+                + gamma**2 * D**2
+            ] dA.
+
+    The test verifies
+
+        E =
+            E_K + E_T
+
+    and confirms that u_c and v_c are obtained from adjacent bounded
+    C-grid faces.
+    """
+
+    nx = 6
+    ny = 5
+
+    dx = 0.25
+    dy = 0.4
+
+    epsilon = 0.1
+
+
+    # -----------------------------------------------------------------
+    # Manufactured staggered velocity fields.
+    # -----------------------------------------------------------------
+
+    u = (
+        np.arange(
+            (
+                nx + 1
+            )
+            * ny,
+            dtype=float,
+        )
+        .reshape(
+            nx + 1,
+            ny,
+        )
+        / 100.0
+    )
+
+    v = (
+        np.arange(
+            nx
+            * (
+                ny + 1
             ),
-            float(p.Fr)**2
-            * theta,)
-       ## `parameters.py`
+            dtype=float,
+        )
+        .reshape(
+            nx,
+            ny + 1,
+        )
+        / 120.0
+    )
 
 
-#```python```
-"""Shared configuration and prognostic storage for the periodic C-grid TRSW model.
+    # -----------------------------------------------------------------
+    # Positive thickness.
+    # -----------------------------------------------------------------
 
-Internal history ordering is (x, y, time). Only u, v, xi and gamma are
-prognostic. Diagnostic histories are deliberately not allocated here.
-"""
-import numpy as np
+    D = (
+        1.0
+        + 0.01
+        * np.arange(
+            nx
+            * ny,
+            dtype=float,
+        )
+        .reshape(
+            nx,
+            ny,
+        )
+    )
 
-# Grid: unique periodic points; no duplicated endpoint.
-nx = 64
-ny = 64
-xmin, xmax = -np.pi, np.pi
-ymin, ymax = -np.pi, np.pi
-Lx, Ly = xmax - xmin, ymax - ymin
-dx, dy = Lx / nx, Ly / ny
 
-x = xmin + dx * np.arange(nx, dtype=np.float64)
-y = ymin + dy * np.arange(ny, dtype=np.float64)
+    # -----------------------------------------------------------------
+    # Positive thermal variable.
+    # -----------------------------------------------------------------
 
-xu = xmin + dx * (np.arange(nx, dtype=np.float64) + 0.5)
-yv = ymin + dy * (np.arange(ny, dtype=np.float64) + 0.5)
+    gamma = np.full(
+        (
+            nx,
+            ny,
+        ),
+        1.2,
+        dtype=float,
+    )
 
-xx, yy = np.meshgrid(x, y, indexing="ij")
 
-# Nondimensional TRSW parameters.
-epsilon = np.float64(0.1)
-Fr = np.float64(0.1)
-f0 = np.float64(1.0)
-D_ref = np.float64(1.0)
-rho_ref = np.float64(1025.0)
+    # -----------------------------------------------------------------
+    # Revised energy diagnostic.
+    # -----------------------------------------------------------------
 
-# Time integration.
-dt = np.float64(0.005)
-tend = np.float64(10.0)
-nt = int(round(tend / dt)) + 1
-t = dt * np.arange(nt, dtype=np.float64)
+    energy = (
+        dg.energy_components(
+            u,
+            v,
+            D,
+            gamma,
+            dx=dx,
+            dy=dy,
+            epsilon=epsilon,
+        )
+    )
 
-# Initial free-surface displacement.
-xi_amplitude = np.float64(-0.01)
-xi_sigma = np.float64(0.75)
 
-# Thermal initial condition.
-# theta_rho = (rho_ref-rho)/rho_ref
-# theta = gamma**2 = theta_rho/Fr**2
-thermal_input_mode = "theta_rho"  # "rho", "theta_rho", or "gamma"
+    # -----------------------------------------------------------------
+    # Authoritative adjacent-face centring.
+    # -----------------------------------------------------------------
 
-theta_rho_ref = np.float64(0.01)
-theta_rho_amplitude = np.float64(0.001)
+    u_center = (
+        u_to_center(
+            u
+        )
+    )
 
-# Diagnostic angle tolerances.
-diagnostic_gradient_relative_tolerance = np.float64(1.0e-10)
-diagnostic_gradient_absolute_tolerance = np.float64(1.0e-14)
-# Output.
-fname = "trsw_cgrid_periodic.nc"
+    v_center = (
+        v_to_center(
+            v
+        )
+    )
 
-# Prognostic histories.
-#
-# xi[i,j], gamma[i,j] : scalar centres
-# u[i,j]              : u_(i+1/2,j)
-# v[i,j]              : v_(i,j+1/2)
-u = np.empty((nx, ny, nt), dtype=np.float64)
-v = np.empty((nx, ny, nt), dtype=np.float64)
-xi = np.empty((nx, ny, nt), dtype=np.float64)
-gamma = np.empty((nx, ny, nt), dtype=np.float64)
+
+    # -----------------------------------------------------------------
+    # Expected kinetic contribution.
+    # -----------------------------------------------------------------
+
+    expected_kinetic = (
+        0.5
+        * epsilon
+        * np.sum(
+            D
+            * (
+                u_center**2
+                + v_center**2
+            )
+        )
+        * dx
+        * dy
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected thermal/potential contribution.
+    # -----------------------------------------------------------------
+
+    expected_thermal = (
+        0.5
+        * np.sum(
+            gamma**2
+            * D**2
+        )
+        * dx
+        * dy
+    )
+
+
+    # -----------------------------------------------------------------
+    # Expected total.
+    # -----------------------------------------------------------------
+
+    expected_total = (
+        expected_kinetic
+        + expected_thermal
+    )
+
+
+    # -----------------------------------------------------------------
+    # Component identities.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_kinetic"
+        ],
+        expected_kinetic,
+    )
+
+    assert np.isclose(
+        energy[
+            "energy_thermal"
+        ],
+        expected_thermal,
+    )
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        expected_total,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Exact decomposition identity.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        energy[
+            "energy_kinetic"
+        ]
+        + energy[
+            "energy_thermal"
+        ],
+    )
+
+
+# =====================================================================
+# Resting-state energy
+# =====================================================================
+
+
+def test_resting_state_energy_has_zero_kinetic_component():
+    """
+    Verify that a resting state has exactly zero kinetic contribution.
+
+    The thermal/potential contribution remains finite and positive.
+    """
+
+    nx = 7
+    ny = 6
+
+    dx = 0.2
+    dy = 0.3
+
+
+    # -----------------------------------------------------------------
+    # Resting bounded velocity.
+    # -----------------------------------------------------------------
+
+    u = np.zeros(
+        (
+            nx + 1,
+            ny,
+        ),
+        dtype=float,
+    )
+
+    v = np.zeros(
+        (
+            nx,
+            ny + 1,
+        ),
+        dtype=float,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Constant positive thickness and gamma.
+    # -----------------------------------------------------------------
+
+    D = np.ones(
+        (
+            nx,
+            ny,
+        ),
+        dtype=float,
+    )
+
+    gamma = np.full(
+        (
+            nx,
+            ny,
+        ),
+        p.C_gamma,
+        dtype=float,
+    )
+
+
+    # -----------------------------------------------------------------
+    # Energy.
+    # -----------------------------------------------------------------
+
+    energy = (
+        dg.energy_components(
+            u,
+            v,
+            D,
+            gamma,
+            dx=dx,
+            dy=dy,
+            epsilon=p.epsilon,
+        )
+    )
+
+
+    # -----------------------------------------------------------------
+    # Resting kinetic contribution.
+    # -----------------------------------------------------------------
+
+    assert energy[
+        "energy_kinetic"
+    ] == 0.0
+
+
+    # -----------------------------------------------------------------
+    # Thermal contribution must be positive.
+    # -----------------------------------------------------------------
+
+    assert energy[
+        "energy_thermal"
+    ] > 0.0
+
+
+    # -----------------------------------------------------------------
+    # Therefore total equals thermal exactly for this state.
+    # -----------------------------------------------------------------
+
+    assert np.isclose(
+        energy[
+            "energy_total"
+        ],
+        energy[
+            "energy_thermal"
+        ],
+    )
+
+
+# =====================================================================
+# Frozen signed circulation diagnostics
+# =====================================================================
+
+
+def test_circulation_components_mixed_sign_and_cell_area_scaling():
+    zeta = np.array([[2.0, -1.0], [0.0, -3.0]])
+    result = dg.circulation_components(zeta, dx=0.5, dy=2.0)
+    assert result["circulation_positive"] == 2.0
+    assert result["circulation_negative"] == -4.0
+    assert result["circulation_net"] == -2.0
+    assert result["circulation_net"] == (
+        result["circulation_positive"] + result["circulation_negative"]
+    )
+
+
+def test_circulation_components_positive_negative_and_zero_fields():
+    positive = np.array([[1.0, 2.0], [3.0, 4.0]])
+    pos = dg.circulation_components(positive, dx=0.25, dy=0.5)
+    assert np.isclose(pos["circulation_positive"], 1.25)
+    assert pos["circulation_negative"] == 0.0
+    assert pos["circulation_net"] == pos["circulation_positive"]
+
+    negative = -positive
+    neg = dg.circulation_components(negative, dx=0.25, dy=0.5)
+    assert neg["circulation_positive"] == 0.0
+    assert np.isclose(neg["circulation_negative"], -1.25)
+    assert neg["circulation_net"] == neg["circulation_negative"]
+
+    zero = dg.circulation_components(np.zeros((3, 4)), dx=0.4, dy=0.6)
+    assert zero == {
+        "circulation_positive": 0.0,
+        "circulation_negative": 0.0,
+        "circulation_net": 0.0,
+    }
+
+
+def test_scalar_metrics_uses_frozen_circulation_components():
+    zeta = np.array([[4.0, -2.0], [-1.0, 0.5]])
+    jacobian = np.zeros_like(zeta)
+    source = np.zeros_like(zeta)
+    expected = dg.circulation_components(zeta, dx=0.3, dy=0.7)
+    metrics = dg.scalar_metrics(
+        jacobian, zeta, source, dx=0.3, dy=0.7
+    )
+    for name, value in expected.items():
+        assert np.isclose(metrics[name], value, rtol=0.0, atol=0.0)
+    assert metrics["circulation_positive"] >= 0.0
+    assert metrics["circulation_negative"] <= 0.0

@@ -1,41 +1,185 @@
-"""Pure diagnostics for the periodic Arakawa C-grid TRSW model.
 
-Two-dimensional inputs use internal (x,y) ordering.  No function mutates the
-solver state.  Dynamical buoyancy is theta=gamma**2.
 """
+Diagnostics for the bounded solid-wall TRSW model.
+
+All two-dimensional inputs use internal (x, y) ordering.
+
+The frozen solid-wall design is preserved:
+
+    D = D_ref + xi
+
+    theta = gamma**2
+
+    theta_rho = Fr**2 * theta
+
+    rho = rho_ref * (1 - theta_rho)
+
+    zeta = v_x - u_y
+
+    total_vorticity = f0 + epsilon * zeta
+
+    q = total_vorticity / D
+
+    J(D, theta) =
+        D_x * theta_y
+        - D_y * theta_x
+
+    pv_source =
+        J(D, theta) / (2 * D)
+
+Gradient contract
+-----------------
+D uses the generic bounded scalar gradient.
+
+theta uses the fixed connected geometric thermal trace C_theta.
+
+Energy contract
+---------------
+The frozen-design diagnostic energy is
+
+    E =
+        1/2 integral [
+            epsilon * D * (u_c**2 + v_c**2)
+            + gamma**2 * D**2
+        ] dA
+
+where u_c and v_c are scalar-centred velocities obtained only from
+adjacent bounded C-grid faces.
+
+No additional physical terms are introduced.
+"""
+
+from __future__ import annotations
+
 import numpy as np
+
 import parameters as p
 
-from trsw_rk4 import (
-    xp,
-    xm,
-    yp,
-    ym,
+from solid_wall_operators import (
+    scalar_gradient as _generic_scalar_gradient,
+    scalar_gradient_with_trace as _thermal_scalar_gradient,
+    relative_vorticity as _relative_vorticity,
+    total_vorticity as _total_vorticity,
+    potential_vorticity as _potential_vorticity,
+    pv_source as _pv_source,
+    material_advection,
     u_to_center,
     v_to_center,
 )
 
 
-def _spacing(dx, dy):
-    return (
-        float(p.dx if dx is None else dx),
-        float(p.dy if dy is None else dy),
-    )
+# =====================================================================
+# Grid-spacing helper
+# =====================================================================
 
 
-def scalar_gradient(a, dx=None, dy=None):
-    """Second-order centred periodic gradient of a scalar-centred field."""
-    dx, dy = _spacing(dx, dy)
-
-    a = np.asarray(
-        a,
-        dtype=np.float64,
-    )
+def _spacing(
+    dx=None,
+    dy=None,
+):
+    """
+    Return the requested grid spacing or the model defaults.
+    """
 
     return (
-        (xp(a) - xm(a)) / (2.0 * dx),
-        (yp(a) - ym(a)) / (2.0 * dy),
+        float(
+            p.dx
+            if dx is None
+            else dx
+        ),
+        float(
+            p.dy
+            if dy is None
+            else dy
+        ),
     )
+
+
+# =====================================================================
+# Generic bounded scalar gradient
+# =====================================================================
+
+
+def scalar_gradient(
+    field,
+    dx=None,
+    dy=None,
+):
+    """
+    Return the generic bounded gradient of a scalar-centred field.
+
+    No physical scalar boundary trace is invented.
+
+    This is the authoritative gradient operator for D.
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    return (
+        _generic_scalar_gradient(
+            np.asarray(
+                field,
+                dtype=float,
+            ),
+            dx,
+            dy,
+        )
+    )
+
+
+# =====================================================================
+# Fixed-trace thermal gradient
+# =====================================================================
+
+
+def thermal_scalar_gradient(
+    field,
+    trace=None,
+    dx=None,
+    dy=None,
+):
+    """
+    Return the bounded thermal gradient using one connected trace.
+
+    If `trace` is omitted, parameters.C_theta is used.
+
+    This is the authoritative gradient operator for theta.
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    if trace is None:
+
+        trace = p.C_theta
+
+    return (
+        _thermal_scalar_gradient(
+            np.asarray(
+                field,
+                dtype=float,
+            ),
+            dx,
+            dy,
+            float(
+                trace
+            ),
+        )
+    )
+
+
+# =====================================================================
+# Thermodynamic fields
+# =====================================================================
 
 
 def thermodynamic_fields(
@@ -43,77 +187,302 @@ def thermodynamic_fields(
     Fr=None,
     rho_ref=None,
 ):
+    """
+    Diagnose theta, theta_rho, and rho from gamma.
+
+    Definitions
+    -----------
+    theta =
+        gamma**2
+
+    theta_rho =
+        Fr**2 * theta
+
+    rho =
+        rho_ref * (1 - theta_rho)
+    """
+
     gamma = np.asarray(
         gamma,
-        dtype=np.float64,
+        dtype=float,
     )
 
+    if Fr is None:
+
+        Fr = p.Fr
+
+    if rho_ref is None:
+
+        rho_ref = p.rho_ref
+
     Fr = float(
-        p.Fr if Fr is None else Fr
+        Fr
     )
 
     rho_ref = float(
-        p.rho_ref
-        if rho_ref is None
-        else rho_ref
+        rho_ref
     )
 
-    theta = gamma**2
-    theta_rho = Fr**2 * theta
-    rho = rho_ref * (1.0 - theta_rho)
+    if (
+        Fr <= 0.0
+        or not np.isfinite(
+            Fr
+        )
+    ):
 
-    return theta, theta_rho, rho
+        raise ValueError(
+            "Fr must be positive and finite."
+        )
+
+    if (
+        rho_ref <= 0.0
+        or not np.isfinite(
+            rho_ref
+        )
+    ):
+
+        raise ValueError(
+            "rho_ref must be positive and finite."
+        )
+
+    if not np.all(
+        np.isfinite(
+            gamma
+        )
+    ):
+
+        raise ValueError(
+            "gamma contains non-finite values."
+        )
+
+    theta = (
+        gamma**2
+    )
+
+    theta_rho = (
+        Fr**2
+        * theta
+    )
+
+    rho = (
+        rho_ref
+        * (
+            1.0
+            - theta_rho
+        )
+    )
+
+    return (
+        theta,
+        theta_rho,
+        rho,
+    )
+
+
+# =====================================================================
+# Total thickness
+# =====================================================================
+
+
 def thickness(
     xi,
     D_ref=None,
     require_positive=True,
 ):
+    """
+    Diagnose total active-layer thickness.
+
+    D =
+        D_ref + xi
+    """
+
+    if D_ref is None:
+
+        D_ref = p.D_ref
+
     D = (
         float(
-            p.D_ref
-            if D_ref is None
-            else D_ref
+            D_ref
         )
         + np.asarray(
             xi,
-            dtype=np.float64,
+            dtype=float,
         )
     )
 
-    if not np.all(np.isfinite(D)):
+    if not np.all(
+        np.isfinite(
+            D
+        )
+    ):
+
         raise ValueError(
-            "D contains non-finite values"
+            "D contains non-finite values."
         )
 
     if (
         require_positive
-        and np.any(D <= 0.0)
+        and np.any(
+            D <= 0.0
+        )
     ):
+
         raise ValueError(
-            "D must be positive everywhere"
+            "D must be positive everywhere."
         )
 
     return D
+
+
+# =====================================================================
+# Thickness and thermal gradient diagnostics
+# =====================================================================
+
+
+def gradient_fields(
+    D,
+    theta,
+    dx=None,
+    dy=None,
+    theta_trace=None,
+):
+    """
+    Return the frozen-design gradient components and magnitudes.
+
+    Returned fields
+    ---------------
+    D_x
+        x component of grad(D).
+
+    D_y
+        y component of grad(D).
+
+    grad_D_magnitude
+        |grad(D)|.
+
+    theta_x
+        x component of grad(theta).
+
+    theta_y
+        y component of grad(theta).
+
+    grad_theta_magnitude
+        |grad(theta)|.
+
+    Numerical contract
+    ------------------
+    D uses the generic bounded scalar gradient.
+
+    theta uses the fixed connected geometric thermal trace C_theta,
+    unless an explicit scalar `theta_trace` is supplied.
+    """
+
+    D = np.asarray(
+        D,
+        dtype=float,
+    )
+
+    theta = np.asarray(
+        theta,
+        dtype=float,
+    )
+
+    if D.shape != theta.shape:
+
+        raise ValueError(
+            "D and theta must have the same shape."
+        )
+
+    D_x, D_y = (
+        scalar_gradient(
+            D,
+            dx,
+            dy,
+        )
+    )
+
+    theta_x, theta_y = (
+        thermal_scalar_gradient(
+            theta,
+            theta_trace,
+            dx,
+            dy,
+        )
+    )
+
+    return {
+        "D_x": D_x,
+        "D_y": D_y,
+        "grad_D_magnitude": (
+            np.hypot(
+                D_x,
+                D_y,
+            )
+        ),
+        "theta_x": theta_x,
+        "theta_y": theta_y,
+        "grad_theta_magnitude": (
+            np.hypot(
+                theta_x,
+                theta_y,
+            )
+        ),
+    }
+
+
+# =====================================================================
+# Thickness-buoyancy Jacobian
+# =====================================================================
+
 
 def signed_jacobian(
     D,
     theta,
     dx=None,
     dy=None,
+    theta_trace=None,
 ):
-    Dx, Dy = scalar_gradient(
-        D,
-        dx,
-        dy,
+    """
+    Diagnose
+
+        J(D, theta)
+            =
+            D_x * theta_y
+            - D_y * theta_x.
+
+    The same gradient operators used by the saved gradient diagnostics
+    are used here.
+    """
+
+    gradients = (
+        gradient_fields(
+            D,
+            theta,
+            dx,
+            dy,
+            theta_trace,
+        )
     )
 
-    tx, ty = scalar_gradient(
-        theta,
-        dx,
-        dy,
+    return (
+        gradients[
+            "D_x"
+        ]
+        * gradients[
+            "theta_y"
+        ]
+        - gradients[
+            "D_y"
+        ]
+        * gradients[
+            "theta_x"
+        ]
     )
 
-    return Dx * ty - Dy * tx
+
+# =====================================================================
+# Gradient misalignment
+# =====================================================================
 
 
 def misalignment_angle(
@@ -121,129 +490,177 @@ def misalignment_angle(
     theta,
     dx=None,
     dy=None,
+    theta_trace=None,
     relative_tolerance=None,
     absolute_tolerance=None,
 ):
-    """Angle in [0,pi], NaN where either gradient direction is undefined."""
-    Dx, Dy = scalar_gradient(
-        D,
-        dx,
-        dy,
+    """
+    Diagnose the angle between grad(D) and grad(theta).
+
+    The result lies in
+
+        0 <= alpha <= pi.
+
+    Where either gradient magnitude is below the scale-aware tolerance,
+    NaN is returned.
+    """
+
+    gradients = (
+        gradient_fields(
+            D,
+            theta,
+            dx,
+            dy,
+            theta_trace,
+        )
     )
 
-    tx, ty = scalar_gradient(
-        theta,
-        dx,
-        dy,
+    D_x = gradients[
+        "D_x"
+    ]
+
+    D_y = gradients[
+        "D_y"
+    ]
+
+    theta_x = gradients[
+        "theta_x"
+    ]
+
+    theta_y = gradients[
+        "theta_y"
+    ]
+
+    D_magnitude = gradients[
+        "grad_D_magnitude"
+    ]
+
+    theta_magnitude = gradients[
+        "grad_theta_magnitude"
+    ]
+
+    if relative_tolerance is None:
+
+        relative_tolerance = (
+            p.diagnostic_gradient_relative_tolerance
+        )
+
+    if absolute_tolerance is None:
+
+        absolute_tolerance = (
+            p.diagnostic_gradient_absolute_tolerance
+        )
+
+    relative_tolerance = float(
+        relative_tolerance
     )
 
-    magD = np.hypot(
-        Dx,
-        Dy,
+    absolute_tolerance = float(
+        absolute_tolerance
     )
 
-    magt = np.hypot(
-        tx,
-        ty,
-    )
-
-    rel = float(
-        p.diagnostic_gradient_relative_tolerance
-        if relative_tolerance is None
-        else relative_tolerance
-    )
-
-    absolute = float(
-        p.diagnostic_gradient_absolute_tolerance
-        if absolute_tolerance is None
-        else absolute_tolerance
-    )
-
-    scaleD = (
-        float(np.nanmax(magD))
-        if magD.size
+    D_scale = (
+        float(
+            np.nanmax(
+                D_magnitude
+            )
+        )
+        if D_magnitude.size
         else 0.0
     )
 
-    scalet = (
-        float(np.nanmax(magt))
-        if magt.size
+    theta_scale = (
+        float(
+            np.nanmax(
+                theta_magnitude
+            )
+        )
+        if theta_magnitude.size
         else 0.0
     )
 
-    tolD = max(
-        absolute,
-        rel * scaleD,
+    D_tolerance = max(
+        absolute_tolerance,
+        relative_tolerance
+        * D_scale,
     )
 
-    tolt = max(
-        absolute,
-        rel * scalet,
+    theta_tolerance = max(
+        absolute_tolerance,
+        relative_tolerance
+        * theta_scale,
     )
 
     valid = (
-        np.isfinite(magD)
-        & np.isfinite(magt)
-        & (magD > tolD)
-        & (magt > tolt)
+        np.isfinite(
+            D_magnitude
+        )
+        & np.isfinite(
+            theta_magnitude
+        )
+        & (
+            D_magnitude
+            > D_tolerance
+        )
+        & (
+            theta_magnitude
+            > theta_tolerance
+        )
     )
 
     angle = np.full(
-        np.shape(D),
+        D.shape,
         np.nan,
-        dtype=np.float64,
+        dtype=float,
     )
 
-    dot = (
-        Dx * tx
-        + Dy * ty
+    cosine = np.zeros(
+        D.shape,
+        dtype=float,
     )
 
-    cosine = np.empty_like(
-        angle
+    cosine[
+        valid
+    ] = (
+        D_x[
+            valid
+        ]
+        * theta_x[
+            valid
+        ]
+        + D_y[
+            valid
+        ]
+        * theta_y[
+            valid
+        ]
+    ) / (
+        D_magnitude[
+            valid
+        ]
+        * theta_magnitude[
+            valid
+        ]
     )
 
-    cosine[valid] = np.clip(
-        dot[valid]
-        / (
-            magD[valid]
-            * magt[valid]
-        ),
-        -1.0,
-        1.0,
-    )
-
-    angle[valid] = np.arccos(
-        cosine[valid]
+    angle[
+        valid
+    ] = np.arccos(
+        np.clip(
+            cosine[
+                valid
+            ],
+            -1.0,
+            1.0,
+        )
     )
 
     return angle
-def relative_vorticity_corner(
-    u,
-    v,
-    dx=None,
-    dy=None,
-):
-    """C-grid curl at corners (i+1/2,j+1/2)."""
-    dx, dy = _spacing(
-        dx,
-        dy,
-    )
-
-    return (
-        (xp(v) - v) / dx
-        - (yp(u) - u) / dy
-    )
 
 
-def corner_to_scalar(corner):
-    """Average the four surrounding corners to scalar centre (i,j)."""
-    return 0.25 * (
-        corner
-        + xm(corner)
-        + ym(corner)
-        + xm(ym(corner))
-    )
+# =====================================================================
+# Relative vorticity
+# =====================================================================
 
 
 def relative_vorticity(
@@ -252,8 +669,21 @@ def relative_vorticity(
     dx=None,
     dy=None,
 ):
-    return corner_to_scalar(
-        relative_vorticity_corner(
+    """
+    Return scalar-centred bounded relative vorticity.
+
+    Native curl is evaluated by the frozen bounded C-grid operator.
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    return (
+        _relative_vorticity(
             u,
             v,
             dx,
@@ -262,128 +692,382 @@ def relative_vorticity(
     )
 
 
+# =====================================================================
+# Total vorticity
+# =====================================================================
+
+
 def total_vorticity(
     zeta,
     f0=None,
     epsilon=None,
 ):
-    f0 = float(
-        p.f0
-        if f0 is None
-        else f0
-    )
+    """
+    Return
 
-    epsilon = float(
-        p.epsilon
-        if epsilon is None
-        else epsilon
-    )
+        f0 + epsilon * zeta.
+    """
+
+    if f0 is None:
+
+        f0 = p.f0
+
+    if epsilon is None:
+
+        epsilon = p.epsilon
 
     return (
-        f0
-        + epsilon
-        * np.asarray(
+        _total_vorticity(
             zeta,
-            dtype=np.float64,
+            float(
+                f0
+            ),
+            float(
+                epsilon
+            ),
         )
     )
+
+
+# =====================================================================
+# Potential vorticity
+# =====================================================================
+
 
 def potential_vorticity(
     total,
     D,
 ):
-    D = np.asarray(
-        D,
-        dtype=np.float64,
-    )
+    """
+    Return
 
-    if (
-        np.any(D <= 0.0)
-        or not np.all(np.isfinite(D))
-    ):
-        raise ValueError(
-            "potential vorticity requires positive finite D"
-        )
+        q = total_vorticity / D.
+    """
 
     return (
-        np.asarray(
+        _potential_vorticity(
             total,
-            dtype=np.float64,
+            D,
         )
-        / D
     )
+
+
+# =====================================================================
+# Theoretical PV source
+# =====================================================================
 
 
 def pv_source(
     jacobian,
     D,
 ):
+    """
+    Return
+
+        J(D, theta) / (2 D).
+    """
+
+    return (
+        _pv_source(
+            jacobian,
+            D,
+        )
+    )
+
+
+# =====================================================================
+# Frozen-design energy diagnostic
+# =====================================================================
+
+
+def energy_components(
+    u,
+    v,
+    D,
+    gamma,
+    dx=None,
+    dy=None,
+    epsilon=None,
+):
+    """
+    Return kinetic, thermal/potential, and total energy.
+
+    The frozen-design diagnostic is
+
+        E =
+            1/2 integral [
+                epsilon * D * (u_c**2 + v_c**2)
+                + gamma**2 * D**2
+            ] dA.
+
+    The decomposition is
+
+        E_K =
+            1/2 integral [
+                epsilon * D * (u_c**2 + v_c**2)
+            ] dA
+
+    and
+
+        E_T =
+            1/2 integral [
+                gamma**2 * D**2
+            ] dA.
+
+    Scalar-centred velocities are obtained only from adjacent bounded
+    C-grid faces.
+
+    No additional physical terms are introduced.
+
+    Returns
+    -------
+    dict
+        Keys:
+
+            energy_kinetic
+            energy_thermal
+            energy_total
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    if epsilon is None:
+
+        epsilon = p.epsilon
+
+    epsilon = float(
+        epsilon
+    )
+
     D = np.asarray(
         D,
-        dtype=np.float64,
+        dtype=float,
+    )
+
+    gamma = np.asarray(
+        gamma,
+        dtype=float,
+    )
+
+    if D.shape != gamma.shape:
+
+        raise ValueError(
+            "D and gamma must have the same scalar-grid shape."
+        )
+
+    if (
+        np.any(
+            D <= 0.0
+        )
+        or not np.all(
+            np.isfinite(
+                D
+            )
+        )
+    ):
+
+        raise ValueError(
+            "Energy requires positive finite D."
+        )
+
+    if not np.all(
+        np.isfinite(
+            gamma
+        )
+    ):
+
+        raise ValueError(
+            "Energy requires finite gamma."
+        )
+
+    u_center = (
+        u_to_center(
+            u
+        )
+    )
+
+    v_center = (
+        v_to_center(
+            v
+        )
     )
 
     if (
-        np.any(D <= 0.0)
-        or not np.all(np.isfinite(D))
+        u_center.shape
+        != D.shape
     ):
+
         raise ValueError(
-            "PV source requires positive finite D"
+            "u is incompatible with the scalar grid."
         )
 
-    return (
-        np.asarray(
-            jacobian,
-            dtype=np.float64,
+    if (
+        v_center.shape
+        != D.shape
+    ):
+
+        raise ValueError(
+            "v is incompatible with the scalar grid."
         )
-        / (2.0 * D)
+
+    kinetic = (
+        0.5
+        * epsilon
+        * np.sum(
+            D
+            * (
+                u_center**2
+                + v_center**2
+            )
+        )
+        * dx
+        * dy
     )
+
+    thermal = (
+        0.5
+        * np.sum(
+            gamma**2
+            * D**2
+        )
+        * dx
+        * dy
+    )
+
+    total = (
+        kinetic
+        + thermal
+    )
+
+    return {
+        "energy_kinetic": float(
+            kinetic
+        ),
+        "energy_thermal": float(
+            thermal
+        ),
+        "energy_total": float(
+            total
+        ),
+    }
+
+
+# =====================================================================
+# Saved-time derivative
+# =====================================================================
+
 
 def temporal_derivative(
     q,
     dt,
 ):
-    """Second-order q_t for a uniformly spaced time history (time,x,y)."""
+    """
+    Differentiate a saved field along its first axis.
+
+    Interior records use the second-order centred formula.
+
+    The first and final records use second-order one-sided formulas.
+    """
+
     q = np.asarray(
         q,
-        dtype=np.float64,
+        dtype=float,
+    )
+
+    dt = float(
+        dt
     )
 
     if (
         q.ndim < 1
-        or q.shape[0] < 3
+        or q.shape[
+            0
+        ] < 3
     ):
+
         raise ValueError(
-            "at least three time records are required"
+            "At least three time records are required."
         )
 
-    dt = float(dt)
+    if (
+        dt <= 0.0
+        or not np.isfinite(
+            dt
+        )
+    ):
 
-    if dt <= 0.0:
         raise ValueError(
-            "dt must be positive"
+            "dt must be positive and finite."
         )
 
-    out = np.empty_like(q)
+    dq_dt = np.empty_like(
+        q
+    )
 
-    out[1:-1] = (
-        q[2:]
-        - q[:-2]
-    ) / (2.0 * dt)
+    dq_dt[
+        1:-1
+    ] = (
+        q[
+            2:
+        ]
+        - q[
+            :-2
+        ]
+    ) / (
+        2.0
+        * dt
+    )
 
-    out[0] = (
-        -3.0 * q[0]
-        + 4.0 * q[1]
-        - q[2]
-    ) / (2.0 * dt)
+    dq_dt[
+        0
+    ] = (
+        -3.0
+        * q[
+            0
+        ]
+        + 4.0
+        * q[
+            1
+        ]
+        - q[
+            2
+        ]
+    ) / (
+        2.0
+        * dt
+    )
 
-    out[-1] = (
-        3.0 * q[-1]
-        - 4.0 * q[-2]
-        + q[-3]
-    ) / (2.0 * dt)
+    dq_dt[
+        -1
+    ] = (
+        3.0
+        * q[
+            -1
+        ]
+        - 4.0
+        * q[
+            -2
+        ]
+        + q[
+            -3
+        ]
+    ) / (
+        2.0
+        * dt
+    )
 
-    return out
+    return dq_dt
+
+
+# =====================================================================
+# Material PV tendency
+# =====================================================================
+
 
 def material_pv_tendency(
     q_t,
@@ -393,33 +1077,126 @@ def material_pv_tendency(
     dx=None,
     dy=None,
 ):
-    """q_t + u_c q_x + v_c q_y at scalar centres."""
-    qx, qy = scalar_gradient(
+    """
+    Diagnose
+
+        Dq/Dt =
+            q_t
+            + u_c * q_x
+            + v_c * q_y.
+
+    q has no prescribed physical boundary trace, so its spatial
+    derivatives use the generic bounded scalar derivative.
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    q_t = np.asarray(
+        q_t,
+        dtype=float,
+    )
+
+    q = np.asarray(
         q,
-        dx,
-        dy,
+        dtype=float,
+    )
+
+    if q_t.shape != q.shape:
+
+        raise ValueError(
+            "q_t and q must have the same shape."
+        )
+
+    advection = (
+        material_advection(
+            q,
+            u,
+            v,
+            dx,
+            dy,
+            trace=None,
+        )
     )
 
     return (
-        np.asarray(q_t)
-        + u_to_center(u) * qx
-        + v_to_center(v) * qy
+        q_t
+        + advection
     )
 
 
-def rms(a):
-    a = np.asarray(
-        a,
-        dtype=np.float64,
+# =====================================================================
+# Frozen signed circulation diagnostics
+# =====================================================================
+
+
+def circulation_components(
+    zeta,
+    dx=None,
+    dy=None,
+):
+    """Return positive, negative, and net circulation from relative vorticity.
+
+    The frozen experiment definition is
+
+        Gamma_plus  = integral max(zeta, 0) dA,
+        Gamma_minus = integral min(zeta, 0) dA,
+        Gamma_net   = Gamma_plus + Gamma_minus.
+
+    Gamma_plus is non-negative and Gamma_minus is non-positive.  The
+    supplied ``zeta`` must be the existing scalar-centred relative-vorticity
+    diagnostic; this routine does not recompute vorticity with a different
+    discretization.
+    """
+    dx, dy = _spacing(dx, dy)
+    zeta = np.asarray(zeta, dtype=float)
+
+    if zeta.ndim != 2:
+        raise ValueError("zeta must be a two-dimensional scalar-centred field.")
+    if not np.all(np.isfinite(zeta)):
+        raise FloatingPointError("zeta contains non-finite values.")
+
+    cell_area = dx * dy
+    gamma_plus = float(np.sum(np.maximum(zeta, 0.0)) * cell_area)
+    gamma_minus = float(np.sum(np.minimum(zeta, 0.0)) * cell_area)
+    gamma_net = float(gamma_plus + gamma_minus)
+
+    return {
+        "circulation_positive": gamma_plus,
+        "circulation_negative": gamma_minus,
+        "circulation_net": gamma_net,
+    }
+
+
+# =====================================================================
+# Scalar diagnostic metrics
+# =====================================================================
+
+
+def rms(
+    field,
+):
+    """
+    Return the NaN-aware root-mean-square value.
+    """
+
+    field = np.asarray(
+        field,
+        dtype=float,
     )
 
     return float(
         np.sqrt(
             np.nanmean(
-                a * a
+                field**2
             )
         )
     )
+
 
 def scalar_metrics(
     jacobian,
@@ -430,50 +1207,105 @@ def scalar_metrics(
     dx=None,
     dy=None,
 ):
-    dx, dy = _spacing(
+    """
+    Return scalar diagnostic measures for one saved state.
+    """
+
+    dx, dy = (
+        _spacing(
+            dx,
+            dy,
+        )
+    )
+
+    jacobian = np.asarray(
+        jacobian,
+        dtype=float,
+    )
+
+    zeta = np.asarray(
+        zeta,
+        dtype=float,
+    )
+
+    source = np.asarray(
+        source,
+        dtype=float,
+    )
+
+    circulation = circulation_components(
+        zeta,
         dx,
         dy,
     )
 
-    result = {
-        "signed_jacobian_rms":
-            rms(jacobian),
-
-        "vorticity_rms":
-            rms(zeta),
-
-        "vorticity_max_abs":
+    metrics = {
+        "signed_jacobian_rms": (
+            rms(
+                jacobian
+            )
+        ),
+        "vorticity_rms": (
+            rms(
+                zeta
+            )
+        ),
+        "vorticity_max_abs": (
             float(
                 np.nanmax(
-                    np.abs(zeta)
+                    np.abs(
+                        zeta
+                    )
                 )
-            ),
-
-        "enstrophy":
+            )
+        ),
+        "enstrophy": (
             float(
                 0.5
                 * np.nansum(
-                    np.asarray(zeta)**2
+                    zeta**2
                 )
                 * dx
                 * dy
-            ),
-
-        "pv_source_rms":
-            rms(source),
+            )
+        ),
+        "pv_source_rms": (
+            rms(
+                source
+            )
+        ),
+        "circulation_positive": circulation["circulation_positive"],
+        "circulation_negative": circulation["circulation_negative"],
+        "circulation_net": circulation["circulation_net"],
     }
 
     if tendency is not None:
-        result[
+
+        metrics[
             "material_pv_tendency_rms"
-        ] = rms(tendency)
+        ] = (
+            rms(
+                tendency
+            )
+        )
 
     if residual is not None:
-        result[
-            "pv_budget_residual_rms"
-        ] = rms(residual)
 
-    return result
+        metrics[
+            "pv_budget_residual_rms"
+        ] = (
+            rms(
+                residual
+            )
+        )
+
+    return metrics
+
+
+# =====================================================================
+# Instantaneous diagnostic bundle
+# =====================================================================
+
 
 def instantaneous_diagnostics(
     u,
@@ -488,14 +1320,52 @@ def instantaneous_diagnostics(
     f0=None,
     epsilon=None,
 ):
-    """All state-local diagnostics for one completed prognostic state."""
-    D = thickness(
-        xi,
-        D_ref,
-        require_positive=True,
+    """
+    Diagnose all state-local scalar fields required by the model.
+
+    Returned fields
+    ---------------
+    D
+    theta
+    theta_rho
+    rho
+
+    D_x
+    D_y
+    grad_D_magnitude
+
+    theta_x
+    theta_y
+    grad_theta_magnitude
+
+    misalignment_angle
+    signed_jacobian
+
+    relative_vorticity
+    total_vorticity
+    potential_vorticity
+    pv_source
+
+    Notes
+    -----
+    Energy is intentionally returned by `energy_components()` rather
+    than this function because energy is a domain-integrated scalar
+    diagnostic rather than a spatial field.
+    """
+
+    D = (
+        thickness(
+            xi,
+            D_ref,
+            require_positive=True,
+        )
     )
 
-    theta, theta_rho, rho = (
+    (
+        theta,
+        theta_rho,
+        rho,
+    ) = (
         thermodynamic_fields(
             gamma,
             Fr,
@@ -503,53 +1373,89 @@ def instantaneous_diagnostics(
         )
     )
 
-    J = signed_jacobian(
-        D,
-        theta,
-        dx,
-        dy,
+    gradients = (
+        gradient_fields(
+            D,
+            theta,
+            dx,
+            dy,
+            p.C_theta,
+        )
     )
 
-    zeta = relative_vorticity(
-        u,
-        v,
-        dx,
-        dy,
+    jacobian = (
+        gradients[
+            "D_x"
+        ]
+        * gradients[
+            "theta_y"
+        ]
+        - gradients[
+            "D_y"
+        ]
+        * gradients[
+            "theta_x"
+        ]
     )
 
-    total = total_vorticity(
-        zeta,
-        f0,
-        epsilon,
+    angle = (
+        misalignment_angle(
+            D,
+            theta,
+            dx,
+            dy,
+            p.C_theta,
+        )
     )
 
-    q = potential_vorticity(
-        total,
-        D,
+    zeta = (
+        relative_vorticity(
+            u,
+            v,
+            dx,
+            dy,
+        )
     )
 
-    source = pv_source(
-        J,
-        D,
+    omega_a = (
+        total_vorticity(
+            zeta,
+            f0,
+            epsilon,
+        )
     )
 
-    angle = misalignment_angle(
-        D,
-        theta,
-        dx,
-        dy,
+    q = (
+        potential_vorticity(
+            omega_a,
+            D,
+        )
     )
 
-    return {
+    source = (
+        pv_source(
+            jacobian,
+            D,
+        )
+    )
+
+    diagnostics = {
         "D": D,
         "theta": theta,
         "theta_rho": theta_rho,
         "rho": rho,
         "misalignment_angle": angle,
-        "signed_jacobian": J,
+        "signed_jacobian": jacobian,
         "relative_vorticity": zeta,
-        "total_vorticity": total,
+        "total_vorticity": omega_a,
         "potential_vorticity": q,
         "pv_source": source,
     }
+
+    diagnostics.update(
+        gradients
+    )
+
+    return diagnostics
+
 
